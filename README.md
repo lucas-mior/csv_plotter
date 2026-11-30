@@ -215,14 +215,14 @@ Linear interpolation across long gaps can attenuate high-frequency content and
 introduce spectral artifacts. The inferred median sampling interval cannot
 recover an unknown original sampling rate; if the data contain large or
 frequent gaps, interpret FFT peaks and amplitudes cautiously.
-Run the tests with `python -m unittest discover -s tests`.
+Run the tests with `./build.sh test`.
 
 For the opt-in integration test with real Cystemas simulation and fitting
 results, build a HDF5-enabled `cy_fit` test executable as described in the
 Cystemas README, then run:
 
 ```sh
-CY_TEST_FIT_EXE=/absolute/path/to/cy_fit_integration python -m unittest discover -s tests
+CY_TEST_FIT_EXE=/absolute/path/to/cy_fit_integration ./build.sh test
 ```
 
 The test generates all three TSV variants and HDF5 for both results in a

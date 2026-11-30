@@ -25,8 +25,11 @@ case "$target" in
         rm -f "${DESTDIR}${PREFIX}/bin/csv_plotter_metadata.py"
         rm -f "${DESTDIR}${PREFIX}/bin/csv_plotter_fft.py"
         ;;
+    test)
+        python -m unittest discover -s tests
+        ;;
     *)
-        echo "Usage: $0 {install|uninstall}"
+        echo "Usage: $0 {install|uninstall|test}"
         exit 1
         ;;
 esac
