@@ -184,14 +184,20 @@ def on_have_filename_ready(dialog, async_result, data):
 
     reload_button = Gtk.Button.new_from_icon_name("document-revert")
     save_button = Gtk.Button.new_from_icon_name("document-save")
+    save_range_button = Gtk.Button(label="Save visible X range")
     title_button = Gtk.CheckButton(active=False, label="Show title")
 
     Gtk.Button.set_tooltip_text(reload_button, "Reload file contents")
     Gtk.Button.set_tooltip_text(save_button, "Save file changes on new file")
+    Gtk.Button.set_tooltip_text(
+        save_range_button, "Save all columns in the visible Plot X range as CSV "
+        "(requires a monotonic numeric X axis)")
     Gtk.CheckButton.set_tooltip_text(title_button, "Toggle filename display")
 
     Gtk.Button.connect(reload_button, "clicked", on_reload_button_clicked)
     Gtk.Button.connect(save_button, "clicked", on_save_button_clicked)
+    Gtk.Button.connect(save_range_button, "clicked",
+                       on_save_range_button_clicked)
     Gtk.CheckButton.connect(title_button, "toggled", on_title_button_clicked)
 
     reload_button.selection_scroll = selection_scroll
@@ -306,6 +312,7 @@ def on_have_filename_ready(dialog, async_result, data):
     file_controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
     Gtk.Box.append(file_controls, reload_button)
     Gtk.Box.append(file_controls, save_button)
+    Gtk.Box.append(file_controls, save_range_button)
     root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     Gtk.Box.append(root_box, file_controls)
     Gtk.Widget.set_vexpand(plot_notebook, True)
@@ -1260,6 +1267,50 @@ def on_save_button_clicked(save_button):
             write_tsv(newfile, data_frame, column_registry)
     except Exception as exception:
         print(f"Error saving {newfile}: {exception}", file=sys.stderr)
+    return
+
+
+def visible_x_rows(frame, x_axis, x_limits):
+    """Select original rows inside the Plot limits without changing their order."""
+    if frame.empty or x_axis is None:
+        raise ValueError("No time-series samples are available")
+    if (not pd.api.types.is_numeric_dtype(x_axis.dtype)
+            or pd.api.types.is_complex_dtype(x_axis.dtype)):
+        raise ValueError("The selected X axis must be numeric")
+
+    x_values = x_axis.to_numpy(dtype=np.float64, na_value=np.nan)
+    if not np.all(np.isfinite(x_values)):
+        raise ValueError("The selected X axis contains missing or infinite values")
+    if not (x_axis.is_monotonic_increasing or x_axis.is_monotonic_decreasing):
+        raise ValueError("The selected X axis must be monotonic")
+
+    x_min, x_max = sorted(x_limits)
+    if not np.all(np.isfinite((x_min, x_max))):
+        raise ValueError("The visible X limits must be finite")
+    visible = (x_values >= x_min) & (x_values <= x_max)
+    if not np.any(visible):
+        raise ValueError("No samples fall inside the visible X range")
+    return frame.loc[visible]
+
+
+def on_save_range_button_clicked(save_range_button):
+    root = os.path.splitext(filename)[0]
+    newfile = root + "_range.csv"
+    try:
+        frame = visible_x_rows(data_frame, x_data, Axes.get_xlim(axes_left))
+        write_csv(newfile, frame, column_registry)
+        title = "Visible X range saved"
+        detail = f"Saved {len(frame.index)} rows to {newfile}"
+    except Exception as exception:
+        title = "Error saving visible X range"
+        detail = str(exception)
+        print(f"Error saving {newfile}: {exception}", file=sys.stderr)
+
+    dialog = Gtk.MessageDialog(transient_for=window, modal=True,
+                               buttons=Gtk.ButtonsType.CLOSE, text=title,
+                               secondary_text=detail)
+    dialog.connect("response", lambda dialog, response: dialog.destroy())
+    dialog.present()
     return
 
 

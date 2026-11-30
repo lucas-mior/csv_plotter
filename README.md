@@ -21,6 +21,14 @@ Interactively plot CSV, TSV (tab-separated), and HDF5 files.
   quoted display labels (`` `pressure [bar]` + `pressure [Pa]` ``)
 - save modified CSV, TSV, and HDF5 data with original source names and unit
   metadata preserved, including duplicate names with different units
+- **Save visible X range** exports all current table columns (including
+  expression columns) to `<input basename>_range.csv`, using the current
+  X limits of the Plot tab. Both increasing and decreasing numeric X axes
+  are accepted, including repeated values; non-monotonic or non-finite
+  axes and ranges without samples are rejected. The endpoints are inclusive,
+  and original row order and X values are retained without interpolation.
+  The export contains column names and units, but not separate scalar or
+  color metadata. It replaces any existing file with the same export name.
 - show Cystemas transfer-function identification metadata from HDF5
   `tf_param_*` (or legacy `tf_parameter_*`) datasets in a dedicated
   **TF identification** section of the Metadata tab
