@@ -43,7 +43,10 @@ Interactively plot CSV, TSV (tab-separated), and HDF5 files.
   the color button); CSV output continues to omit color metadata
 - handle TSV color values with escaped quotes, backslashes, tabs, newlines
   and carriage returns using Cystemas' metadata syntax
-- select which columns to plot
+- select which columns to plot, using either manual left/right Y-axis
+  assignments or automatic, unit-aware grouping into stacked subplots
+- keep the visible X limits when changing selected Y signals on finite
+  monotonic numeric X axes; refit each Y axis to the visible samples
 - rename columns
 - select X axis
 - create new curves by inserting expressions parsed by `pandas.eval()`
@@ -51,12 +54,120 @@ Interactively plot CSV, TSV (tab-separated), and HDF5 files.
     * Possibly save as a new file (also save new curves)
 - command to reload file contents (in case you make external changes)
 - **Spectrum** tab with one-sided FFT amplitude plots of selected signals,
-  using the same left/right axis assignments, colors, and line styles as the
-  time-domain plot and an independent Matplotlib navigation toolbar
+  mirroring all the Plot tab's subplot and Y-axis assignments, colors and
+  line styles, with a separate shared frequency axis and navigation toolbar
 - interactive FFT controls for Hann/rectangular window, mean removal,
   linear/relative dB amplitudes, full/visible time range, and frequency limits
 - automatically interpolate gaps and irregular sample times for the Spectrum
   view, with a status message identifying affected signals
+
+## Plot layout and scale grouping
+
+The **Plot layout** selector above the variable list offers two modes:
+
+- **Manual** (default): the existing single plot with independent left and
+  right Y axes. Use the two Y checkboxes to assign a signal to either side
+  or both sides. Custom left/right axis labels remain available.
+- **Automatic**: use the single Y checkbox to select a signal. The program
+  decides which signals can share a Y axis, creating another independent
+  scale whenever necessary. There are up to two scales per subplot. The
+  subplots are vertically stacked and share one X axis. The indicator
+  `2 · L`, for example, means the left axis of the second subplot. Custom
+  Y-axis labels are disabled in this mode; unit labels are generated from
+  the assigned signals.
+
+Automatic mode has three controls:
+
+| Control | Default | Range / action |
+| --- | --- | --- |
+| **Min. amplitude (%)** | 10% | 1–100% |
+| **Same-unit slack factor** | 2 | 1–10 |
+| **Regroup axes** | — | Recalculate assignments for the current X view |
+
+The same-unit minimum shown beneath the controls is the minimum amplitude
+percentage divided by the slack factor (5% at the defaults). Increasing
+slack makes it easier for signals with matching units to share an axis;
+a factor of 1 disables the extra allowance.
+
+For each selected numeric signal `i`, the algorithm computes its finite
+minimum and maximum and its amplitude `A_i = max_i - min_i`. For a candidate
+Y-axis group, the combined span is `G = max(max_i) - min(min_i)`. Every
+nonconstant signal in the group must satisfy `A_i / G >= threshold` (a
+zero-span group is compatible). This tests both amplitude and offset, so
+signals with similar amplitudes but very different offsets may need
+separate axes. The threshold is the configured minimum, divided by the
+slack factor only when **every member has the same known unit**.
+
+For example, with the defaults:
+
+| Signal ranges | Units | Result |
+| --- | --- | --- |
+| 0–100 and 0–50 | Different | One axis |
+| 0–100 and 0–7 | Different or unknown | Two axes |
+| 0–100 and 0–7 | Identical known units | One axis |
+| 0–100 and 0–1 | Identical known units | Two axes |
+| 0–100 and constant 50 | Any | One axis |
+| 0–100 and constant 10000 | Any | Two axes |
+
+Constant signals, including scalar metadata/reference values, contribute
+to the combined span but are exempt from the minimum-amplitude test.
+Units are compared literally (case-sensitive, ignoring outer whitespace
+and square brackets). No conversion between units such as `Pa` and `bar`
+is performed. Missing units do not qualify for slack. Different units may
+still share an axis if their numerical ranges are compatible.
+
+For finite, increasing or decreasing monotonic numeric X, including repeated
+values, the statistics use only samples inside the current X limits, with
+inclusive endpoints. On the initial plot or after changing X or reloading,
+the full data range is used. Nonmonotonic/nonfinite numeric X uses all
+finite-X rows; nonnumeric X uses all rows. NaN/infinite Y values are ignored.
+Signals with no finite range (including nonnumeric signals or empty visible
+intervals) do not contribute to the numerical span. If none of the selected
+signals has a range, previous assignments are retained where possible.
+
+The deterministic greedy grouping algorithm prefers compatible existing
+assignments and known identical units, then merges compatible groups to
+remove unnecessary scales. Each signal is plotted once in automatic mode.
+There is no guarantee of the globally smallest number of axes. Grouping is
+recomputed on selection, unit edits, new expressions, deletion, grouping
+parameter changes, X changes, reload, or **Regroup axes**. Ordinary zooming,
+panning and style/color changes do not regroup signals.
+
+### Navigation and mode switching
+
+All Plot subplots share their X limits. Horizontal navigation refits the
+Y axes independently to the visible finite samples; vertical-only
+navigation does not refit the other subplots. Selecting or deselecting
+signals, regrouping or switching modes preserves the current X limits
+when X is finite, numeric and monotonic, even when all Y signals are
+removed and later reselected. Otherwise the selection change refits the
+full view. If an axis has no visible finite samples during a Y refit,
+its existing limits are retained; no samples are interpolated.
+Changing X or reloading the file resets the view. Subplot reconstruction
+invalidates the previous navigation history and establishes a new full
+Home view and the preserved visible view.
+
+When switching back to Manual, signals still selected restore their
+previous left/right assignments (including both sides if applicable).
+Signals selected for the first time in Automatic are assigned to the left
+axis. Colors, styles and custom manual labels are retained across mode
+switches. Empty subplots are removed automatically.
+
+The Spectrum tab mirrors all Plot scale groups, but independently shares
+frequency rather than time across its subplots. It does not independently
+optimize FFT amplitude grouping. Use **Visible Plot range** in its Time
+range menu to compute spectra for the common Plot X interval. Image export
+includes the entire figure and **Show title** displays one Plot figure title.
+**Save visible X range** still exports all table columns, not just the
+selected signals.
+
+Labels and legends become more compact when several subplots are displayed.
+There is no fixed limit on the number of subplots, but a finite window
+limits readability; enlarge the window or select fewer signals if necessary.
+Range calculation uses binary-search slices for monotonic X so that only
+visible Y samples are scanned. This does not decimate plotted data: the
+cost of Matplotlib rendering still depends on the number of samples and
+signals. The standalone grouping module is `csv_plotter_layout.py`.
 
 ## Extended Cystemas TSV
 
@@ -176,8 +287,8 @@ The **Spectrum** tab computes the FFT of signals selected in the **Plot**
 tab, using the currently selected X column as time in seconds. The Spectrum
 tab refreshes when opened and when the selection, data, X column, or line
 styles change while it is visible. Each signal's amplitude retains its
-physical unit, with left and right axes corresponding to the Plot tab.
-Spectrum navigation, zooming, and image export use a separate Matplotlib
+physical unit, with all subplot and left/right assignments corresponding
+to the Plot tab. Spectrum navigation, zooming, and image export use a separate Matplotlib
 toolbar. The original data and time-domain plot are not modified.
 
 Spectrum controls above the plot allow choosing the **Hann** or

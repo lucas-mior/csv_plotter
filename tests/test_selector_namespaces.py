@@ -177,7 +177,7 @@ def load_selector_functions():
         'on_delete_button_click', 'add_expression_name',
         'configured_plot_color', 'filter_selector_items',
         'on_selector_search_timeout', 'on_selector_search_changed',
-        'reserved_metadata_names',
+        'reserved_metadata_names', 'set_manual_selection',
     }
     nodes = [node for node in tree.body
              if isinstance(node, ast.FunctionDef) and node.name in functions]
@@ -216,7 +216,11 @@ class SelectorNamespaceTests(unittest.TestCase):
             'axes_left': self.axes_left,
             'axes_right': self.axes_right,
             'metadata_name': lambda name: False,
-            'clean_plotted_get_list': lambda: ([], []),
+            'clear_plot_artists': lambda: None,
+            "automatic_layout": False, "automatic_selection": [],
+            "layout_selector_rows": {}, "layout_controls": {},
+            "updating_layout_selector": False, "plot_groups": None,
+            'manual_selection': {'left': [], 'right': []},
             'configure_y_axis_labels_and_ticks': lambda: None,
             'put_legends': lambda: None,
             'add_plot': lambda name, axis: None,
@@ -230,10 +234,10 @@ class SelectorNamespaceTests(unittest.TestCase):
         }
         exec(SELECTOR_FUNCTIONS, self.state)
 
-        def add_buttons(name, parent, left=False, right=False):
+        def add_buttons(name, parent):
             item = Item(name)
-            item.y_button_left.active = left
-            item.y_button_right.active = right
+            item.y_button_left.active = name in self.state['manual_selection']['left']
+            item.y_button_right.active = name in self.state['manual_selection']['right']
             Box.append(parent, item)
             return item
 
@@ -249,6 +253,108 @@ class SelectorNamespaceTests(unittest.TestCase):
         scroll = type('Scroll', (), {})()
         self.state['reconfigure_plots_and_buttons'](scroll)
         return scroll.child
+
+    def test_initial_selection_and_reload_follow_state_not_artists(self):
+        self.state['pre_plots'] = ['a', 'missing']
+        root = self.configure(['time', 'a', 'b'])
+        self.assertEqual(self.state['manual_selection'],
+                         {'left': ['a'], 'right': []})
+        self.assertTrue(root.children[1].y_button_left.active)
+        self.state['set_manual_selection']('a', 'right', True)
+        self.state['set_manual_selection']('b', 'right', True)
+        calls = []
+        self.state['add_plot'] = lambda name, axis: calls.append((name, axis))
+        root = self.configure(['time', 'a', 'c'])
+        self.assertEqual(self.state['manual_selection'],
+                         {'left': ['a'], 'right': ['a']})
+        self.assertEqual(calls, [('a', self.axes_left), ('a', self.axes_right)])
+        self.assertTrue(root.children[1].y_button_left.active)
+        self.assertTrue(root.children[1].y_button_right.active)
+        self.assertFalse(root.children[2].y_button_right.active)
+
+    def test_rename_and_delete_follow_selection_not_checkbox_state(self):
+        root = self.configure(['time', 'a', 'b'])
+        self.state['set_manual_selection']('a', 'left', True)
+        self.state['set_manual_selection']('a', 'right', True)
+        item = root.children[1]
+        # Deliberately leave the mocked widgets unchecked.
+        added = []
+        removed = []
+        self.state['add_plot'] = lambda name, axis: added.append((name, axis))
+        self.state['remove_plot'] = lambda name, axis: removed.append((name, axis))
+        label = type('Label', (), {'parent': item, 'text': 'renamed[bar]'})()
+        self.state['on_item_label_notify_editing'](label, False)
+        self.assertEqual(self.state['manual_selection'],
+                         {'left': ['renamed'], 'right': ['renamed']})
+        self.assertEqual(added, [('renamed', self.axes_left),
+                                 ('renamed', self.axes_right)])
+        self.assertEqual(removed, [('a', self.axes_left), ('a', self.axes_right)])
+        button = type('DeleteButton', (), {'parent': item})()
+        self.state['on_delete_button_click'](button)
+        self.assertEqual(self.state['manual_selection'],
+                         {'left': [], 'right': []})
+        self.assertEqual(removed[-2:], [('renamed', self.axes_left),
+                                       ('renamed', self.axes_right)])
+
+    def test_automatic_reload_prunes_missing_names_and_regroups(self):
+        from unittest.mock import Mock
+        self.configure(['time', 'a', 'b'])
+        self.state['automatic_layout'] = True
+        self.state['automatic_selection'] = ['a', 'b']
+        self.state['manual_selection']['right'] = ['a', 'b']
+        self.state['styles']['a'] = 'dashdot'
+        self.state['regroup_automatic_layout'] = Mock()
+        self.configure(['time', 'a', 'c'])
+        self.assertEqual(self.state['automatic_selection'], ['a'])
+        self.assertEqual(self.state['manual_selection']['right'], ['a'])
+        self.assertEqual(self.state['styles']['a'], 'dashdot')
+        self.state['regroup_automatic_layout'].assert_called_once_with(preserve_x=False)
+
+    def test_automatic_rename_unit_edit_and_delete_update_selection(self):
+        from unittest.mock import Mock
+        root = self.configure(['time', 'a', 'b'])
+        item = root.children[1]
+        self.state['automatic_layout'] = True
+        self.state['automatic_selection'] = ['a', 'b']
+        self.state['manual_selection']['right'] = ['a']
+        self.state['plot_groups'] = [['a', 'b']]
+        self.state['layout_selector_rows']['a'] = item
+        regroup = Mock()
+        self.state['regroup_automatic_layout'] = regroup
+        label = type('Label', (), {'parent': item, 'text': 'renamed[bar]'})()
+        self.state['on_item_label_notify_editing'](label, False)
+        self.assertEqual(self.state['automatic_selection'], ['renamed', 'b'])
+        self.assertEqual(self.state['manual_selection']['right'], ['renamed'])
+        self.assertEqual(self.state['plot_groups'], [['renamed', 'b']])
+        self.assertIs(self.state['layout_selector_rows']['renamed'], item)
+        self.assertEqual(self.state['column_registry'].get('renamed').unit, 'bar')
+        regroup.assert_called_once_with()
+        label.text = 'renamed[Pa]'
+        self.state['on_item_label_notify_editing'](label, False)
+        self.assertEqual(self.state['column_registry'].get('renamed').unit, 'Pa')
+        self.assertEqual(regroup.call_count, 2)
+        button = type('DeleteButton', (), {'parent': item})()
+        self.state['on_delete_button_click'](button)
+        self.assertEqual(self.state['automatic_selection'], ['b'])
+        self.assertEqual(self.state['manual_selection']['right'], [])
+        self.assertNotIn('renamed', self.state['layout_selector_rows'])
+        self.assertEqual(regroup.call_count, 3)
+
+    def test_automatic_expression_is_selected_without_manual_assignment(self):
+        from unittest.mock import Mock
+        root = self.configure(['time', 'a'])
+        self.state['automatic_layout'] = True
+        self.state['automatic_selection'] = ['a']
+        self.state['regroup_automatic_layout'] = Mock()
+        entry = type('EntryObject', (), {})()
+        entry.selection_scroll = type('Scroll', (), {})()
+        entry.selection_scroll.child = type('ViewportObject', (), {'child': root})()
+        entry.text = 'a + 1'
+        self.state['on_entry_activate'](entry)
+        name = self.state['data_frame'].columns[-1]
+        self.assertEqual(self.state['automatic_selection'], ['a', name])
+        self.assertEqual(self.state['manual_selection'], {'left': [], 'right': []})
+        self.state['regroup_automatic_layout'].assert_called_once_with()
 
     def test_explicit_column_colors_override_namespace_defaults(self):
         root = self.configure(['time', 'plant.flow', 'plant.pressure',
@@ -313,6 +419,22 @@ class SelectorNamespaceTests(unittest.TestCase):
                             if isinstance(child, Expander)
                             for item in child.children[0].children))
 
+    def test_automatic_search_does_not_change_selection_or_assignments(self):
+        root = self.configure(['time', 'plant.flow', 'plant.pressure',
+                               'controller.input'])
+        self.state['automatic_layout'] = True
+        self.state['automatic_selection'] = ['plant.flow', 'plant.pressure',
+                                             'controller.input']
+        self.state['plot_groups'] = [['plant.flow'], ['plant.pressure'],
+                                     ['controller.input']]
+        scroll = type('Scroll', (), {'buttons_box': root})()
+        for query in ('FLOW', 'controller', 'no matches', ''):
+            self.state['filter_selector_items'](scroll, query)
+            self.assertEqual(self.state['automatic_selection'],
+                             ['plant.flow', 'plant.pressure', 'controller.input'])
+            self.assertEqual(self.state['plot_groups'],
+                             [['plant.flow'], ['plant.pressure'], ['controller.input']])
+
     def test_search_change_uses_100_millisecond_holdout(self):
         calls = []
         removed = []
@@ -338,6 +460,9 @@ class SelectorNamespaceTests(unittest.TestCase):
         entry.selection_scroll.child = type('ViewportObject', (), {'child': root})()
         self.state['on_entry_activate'](entry)
         self.assertEqual(root.children[-1].name, 'time * 2')
+        self.assertEqual(self.state['manual_selection'],
+                         {'left': [], 'right': ['time * 2']})
+        self.assertTrue(root.children[-1].y_button_right.active)
         self.assertEqual(entry.text, '')
 
         self.state['add_buttons']('plant.new',

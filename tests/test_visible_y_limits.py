@@ -1,6 +1,7 @@
 """Headless checks for time-domain Y limits after navigation."""
 
 import ast
+from itertools import cycle
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,8 +83,11 @@ class ColumnSelectionLimitsTests(unittest.TestCase):
         source_path = Path(__file__).resolve().parents[1] / "csv_plotter.py"
         tree = ast.parse(source_path.read_text())
         names = {"on_y_button_toggled", "on_x_button_toggled", "add_plot",
-                 "remove_plot", "clean_plotted_get_list", "rescale_visible_y",
-                 "redraw_plots", "custom_ticks"}
+                 "remove_plot", "clear_plot_artists", "set_manual_selection", "rescale_visible_y",
+                 "redraw_plots", "custom_ticks", "reset_plot",
+                 "plot_axis_assignments", "selection_x_limits", "configure_plot_x_labels",
+                 "on_style_button_click", "on_color_button_click",
+                 "configure_y_axis_labels_and_ticks", "get_axes_label_from_units"}
         nodes = [node for node in tree.body
                  if isinstance(node, ast.FunctionDef) and node.name in names]
         figure = Figure()
@@ -100,26 +104,94 @@ class ColumnSelectionLimitsTests(unittest.TestCase):
             "Axes": Axes, "Line2D": Line2D, "FigureCanvas": FigureCanvasAgg,
             "np": np, "pd": pd, "axes_left": self.left,
             "axes_right": self.right, "canvas": self.canvas,
+            "plot_subplots": [(self.left, self.right)], "plot_groups": None,
             "data_frame": self.frame, "x_data": self.frame.time,
+            "automatic_layout": False, "automatic_selection": [],
+            "layout_selector_rows": {}, "layout_controls": {},
+            "updating_layout_selector": False,
+            "manual_selection": {"left": [], "right": []},
             "styles": {}, "colors": {"a": "blue", "b": "red"},
+            "styles_cycle": cycle(["dotted"]),
+            "colors_cycle": cycle(["green"]),
+            "column_registry": {},
             "named_value_by_display_name": {}, "plot_notebook": None,
             "FONTSIZE": 22, "metadata_name": lambda name: False,
             "get_button_name": lambda button: button.name,
             "Gtk": SimpleNamespace(CheckButton=SimpleNamespace(
-                get_active=lambda button: button.active)),
-            "configure_y_axis_labels_and_ticks": lambda: None,
+                get_active=lambda button: button.active),
+                Button=SimpleNamespace(get_parent=lambda button: button.item)),
+            "custom_labels": {"left": None, "right": None},
+            "selector_unit": lambda name: {"a": "bar", "b": "kg/s"}[name],
             "put_legends": lambda: None,
         }
         exec(compile(ast.Module(body=nodes, type_ignores=[]),
                      str(source_path), "exec"), self.state)
 
     def toggle(self, name, axes, active=True):
-        button = SimpleNamespace(name=name, axes=axes, active=active)
+        button = SimpleNamespace(name=name,
+                                 side="left" if axes is self.left else "right",
+                                 active=active)
         self.state["on_y_button_toggled"](button)
 
     def assert_x_limits(self, expected):
         self.assertEqual(self.left.get_xlim(), expected)
         self.assertEqual(self.right.get_xlim(), expected)
+
+    def test_manual_selection_is_independent_and_idempotent(self):
+        self.toggle("a", self.left)
+        self.toggle("a", self.left)
+        self.toggle("a", self.right)
+        self.assertEqual(self.state["manual_selection"],
+                         {"left": ["a"], "right": ["a"]})
+        self.assertEqual(len(self.left.lines), 1)
+        self.assertEqual(len(self.right.lines), 1)
+        self.toggle("a", self.left, active=False)
+        self.toggle("a", self.left, active=False)
+        self.assertEqual(self.state["manual_selection"],
+                         {"left": [], "right": ["a"]})
+        self.assertEqual(len(self.left.lines), 0)
+        self.assertEqual(len(self.right.lines), 1)
+
+    def test_x_change_recreates_selection_after_artists_are_cleared(self):
+        self.toggle("a", self.left)
+        self.toggle("b", self.right)
+        self.state["clear_plot_artists"]()
+        self.assertEqual(self.state["manual_selection"],
+                         {"left": ["a"], "right": ["b"]})
+        self.assertFalse(self.left.lines)
+        self.assertFalse(self.right.lines)
+        self.state["on_x_button_toggled"](
+            SimpleNamespace(name="other_x", active=True))
+        self.assertEqual(self.left.lines[0].get_label(), "a")
+        self.assertEqual(self.right.lines[0].get_label(), "b")
+        np.testing.assert_array_equal(self.left.lines[0].get_xdata(),
+                                      self.frame.other_x)
+
+    def test_axis_labels_follow_selection_without_artists(self):
+        self.toggle("a", self.left)
+        self.toggle("b", self.right)
+        self.state["clear_plot_artists"]()
+        self.state["configure_y_axis_labels_and_ticks"]()
+        self.assertEqual(self.left.get_ylabel(), "[bar]")
+        self.assertEqual(self.right.get_ylabel(), "[kg/s]")
+
+    def test_style_and_color_use_selection_even_without_artists(self):
+        self.toggle("a", self.left)
+        self.toggle("a", self.right)
+        self.state["clear_plot_artists"]()
+        self.state["on_style_button_click"](SimpleNamespace(name="a"))
+        self.assertEqual(self.left.lines[0].get_linestyle(), ":")
+        self.assertEqual(self.right.lines[0].get_linestyle(), ":")
+        self.state["clear_plot_artists"]()
+        self.state["on_color_button_click"](
+            SimpleNamespace(item=SimpleNamespace(name="a")))
+        self.assertEqual(self.left.lines[0].get_color(), "green")
+        self.assertEqual(self.right.lines[0].get_color(), "green")
+        self.assertEqual(self.state["manual_selection"],
+                         {"left": ["a"], "right": ["a"]})
+        self.state["on_style_button_click"](SimpleNamespace(name="b"))
+        self.assertEqual(len(self.left.lines), 1)
+        self.assertEqual(len(self.right.lines), 1)
 
     def test_first_selection_fits_all_samples(self):
         self.toggle("a", self.left)

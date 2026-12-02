@@ -17,6 +17,10 @@ from csv_plotter_fft import (
     amplitude_spectrum, limit_spectrum_frequencies, select_time_interval,
     spectrum_decibels
 )
+from csv_plotter_layout import (
+    DEFAULT_MINIMUM_RELATIVE_AMPLITUDE, DEFAULT_SAME_UNIT_SLACK,
+    calculate_signal_ranges, group_signals
+)
 from csv_plotter_metadata import (
     metadata_views, normalize_metadata_rows, read_hdf5_metadata, read_hdf5_strings,
     read_result_tsv, write_result_tsv, TSV_RUN_KEY_ORDER, SCALAR_NAMESPACES
@@ -59,6 +63,24 @@ styles = {}
 colors = {}
 
 pre_plots = []
+# Ordered selections are independent of the Matplotlib artists. A signal
+# may be selected on both sides in manual mode.
+manual_selection = {"left": [], "right": []}
+# Each pair is (left axis, optional right axis). None means manual layout;
+# an explicit list of scale groups selects a grouped layout.
+plot_subplots = []
+plot_groups = None
+# Automatic selection is unique and ordered. Keep manual assignments as
+# preferences while automatic mode is active.
+automatic_layout = False
+automatic_selection = []
+layout_settings = {
+    "minimum_relative_amplitude": DEFAULT_MINIMUM_RELATIVE_AMPLITUDE,
+    "same_unit_slack": DEFAULT_SAME_UNIT_SLACK,
+}
+layout_selector_rows = {}
+layout_controls = {}
+updating_layout_selector = False
 custom_labels = {
     "left": None,
     "right": None,
@@ -78,6 +100,7 @@ HDF5_EXTENSIONS = (".h5", ".hdf5")
 
 plot_notebook = None
 spectrum_page_index = None
+spectrum_subplots = []
 spectrum_settings = {
     "window": "hann",
     "detrend": "mean",
@@ -89,17 +112,50 @@ spectrum_settings = {
 
 
 class PlotNavigationToolbar(NavigationToolbar2GTK4):
+    def press_pan(self, event):
+        self._pan_start_xlim = Axes.get_xlim(axes_left)
+        super().press_pan(event)
+
     def release_zoom(self, event):
-        super().release_zoom(event)
-        rescale_visible_y()
+        self._navigation_start_xlim = Axes.get_xlim(axes_left)
+        try:
+            super().release_zoom(event)
+        finally:
+            self._navigation_start_xlim = None
 
     def release_pan(self, event):
-        super().release_pan(event)
-        rescale_visible_y()
+        self._navigation_start_xlim = getattr(self, "_pan_start_xlim", None)
+        try:
+            super().release_pan(event)
+        finally:
+            self._navigation_start_xlim = None
+            self._pan_start_xlim = None
+
+    def _selection_signature(self):
+        return tuple(tuple(names) for _, _, names in plot_axis_assignments())
+
+    def push_current(self):
+        # Matplotlib calls this at the end of a successful zoom/pan.
+        # Fit Y before saving the new view, not after recording history.
+        previous = getattr(self, "_navigation_start_xlim", None)
+        if previous is not None and Axes.get_xlim(axes_left) != previous:
+            rescale_visible_y()
+            self.canvas.draw_idle()
+        super().push_current()
+        # A history entry can outlive a selection change with the same axes.
+        # Remember its assignments so old Y limits are not applied to new data.
+        self._nav_stack().csv_plotter_selection = self._selection_signature()
 
     def _update_view(self):
+        previous = Axes.get_xlim(axes_left)
         super()._update_view()
-        rescale_visible_y()
+        entry = self._nav_stack()
+        if entry is not None and (
+                Axes.get_xlim(axes_left) != previous
+                or getattr(entry, "csv_plotter_selection", None)
+                != self._selection_signature()):
+            rescale_visible_y()
+            self.canvas.draw_idle()
 
 
 def on_application_activation(application):
@@ -124,7 +180,7 @@ def on_application_activation(application):
 def on_have_filename_ready(dialog, async_result, data):
     global axes_left, axes_right, canvas, filebase, filename
     global plot_notebook, spectrum_page_index, spectrum_canvas
-    global spectrum_axes_left, spectrum_axes_right, spectrum_status
+    global spectrum_status
     global spectrum_min_entry, spectrum_max_entry
 
     if dialog is not None:
@@ -145,9 +201,7 @@ def on_have_filename_ready(dialog, async_result, data):
     FigureCanvas.set_hexpand(canvas, True)
     FigureCanvas.set_vexpand(canvas, True)
 
-    axes_left = Figure.add_subplot(figure, 111)
-    Axes.grid(axes_left)
-    axes_right = Axes.twinx(axes_left)
+    rebuild_plot_subplots(figure, (True,))
 
     plot_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     config_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -163,6 +217,7 @@ def on_have_filename_ready(dialog, async_result, data):
 
     Gtk.Box.append(config_box, search_entry)
     Gtk.Box.append(config_box, buttons_header)
+    add_layout_controls(config_box)
 
     selection_scroll = Gtk.ScrolledWindow()
     search_entry.selection_scroll = selection_scroll
@@ -179,8 +234,10 @@ def on_have_filename_ready(dialog, async_result, data):
     Gtk.Entry.connect(custom_right_label_entry, "activate",
                       on_custom_label_activate)
 
-    custom_left_label_entry.axes = axes_left
-    custom_right_label_entry.axes = axes_right
+    custom_left_label_entry.side = "left"
+    custom_right_label_entry.side = "right"
+    layout_controls["custom_labels"] = (custom_left_label_entry,
+                                         custom_right_label_entry)
 
     reload_button = Gtk.Button.new_from_icon_name("document-revert")
     save_button = Gtk.Button.new_from_icon_name("document-save")
@@ -248,8 +305,7 @@ def on_have_filename_ready(dialog, async_result, data):
     spectrum_toolbar = NavigationToolbar2GTK4(spectrum_canvas)
     FigureCanvas.set_hexpand(spectrum_canvas, True)
     FigureCanvas.set_vexpand(spectrum_canvas, True)
-    spectrum_axes_left = Figure.add_subplot(spectrum_figure, 111)
-    spectrum_axes_right = Axes.twinx(spectrum_axes_left)
+    rebuild_spectrum_subplots(spectrum_figure, (True,))
     spectrum_status = Gtk.Label(label="Select signals in the Plot tab")
     Gtk.Label.set_xalign(spectrum_status, 0.0)
     Gtk.Label.set_wrap(spectrum_status, True)
@@ -412,22 +468,64 @@ def spectrum_axis_label(names):
         else f"[{unit}]" for unit in units)
 
 
-def redraw_spectrum():
-    """Plot the selected time-domain signals without modifying input data."""
-    Axes.clear(spectrum_axes_left)
-    Axes.clear(spectrum_axes_right)
-    Axes.grid(spectrum_axes_left, True)
-    Axes.set_xlabel(spectrum_axes_left, "Frequency [Hz]", fontsize=FONTSIZE)
-    Axes.set_xmargin(spectrum_axes_left, 0.01)
+def rebuild_spectrum_subplots(figure, right_axes):
+    """Mirror the Plot layout with an independent, shared frequency axis."""
+    global spectrum_subplots
 
-    source_axes = (axes_left, axes_right)
-    target_axes = (spectrum_axes_left, spectrum_axes_right)
+    for left, right in spectrum_subplots:
+        for axes in (right, left):
+            if axes is not None and axes in figure.axes:
+                figure.delaxes(axes)
+    spectrum_subplots = []
+    for index, has_right in enumerate(right_axes):
+        first = spectrum_subplots[0][0] if spectrum_subplots else None
+        left = figure.add_subplot(len(right_axes), 1, index + 1, sharex=first)
+        right = left.twinx() if has_right else None
+        spectrum_subplots.append((left, right))
+
+
+def redraw_spectrum():
+    """Mirror the selected time-domain groups without modifying input data."""
+    if plot_groups is None:
+        groups = [manual_selection["left"], manual_selection["right"]]
+    else:
+        groups = plot_groups or [[]]
+    right_axes = tuple(index + 1 < len(groups)
+                       for index in range(0, len(groups), 2))
+    current = tuple(right is not None for left, right in spectrum_subplots)
+    if current != right_axes:
+        rebuild_spectrum_subplots(spectrum_canvas.figure, right_axes)
+
+    targets = []
+    for index, (left, right) in enumerate(spectrum_subplots):
+        # Clear both sides before adding data: clearing a shared axis can
+        # reset its common limits and tick formatter.
+        Axes.clear(left)
+        if right is not None:
+            Axes.clear(right)
+        targets.append((left, "left", groups[2 * index], []))
+        if right is not None:
+            targets.append((right, "right", groups[2 * index + 1], []))
+
+    fontsize = max(9, round(FONTSIZE / np.sqrt(max(1, len(spectrum_subplots)))))
+    for index, (left, right) in enumerate(spectrum_subplots):
+        Axes.tick_params(left, labelsize=fontsize)
+        bottom = index == len(spectrum_subplots) - 1
+        Axes.grid(left, True)
+        Axes.tick_params(left, axis="x", labelbottom=bottom)
+        Axes.set_xlabel(left, "Frequency [Hz]" if bottom else "",
+                        fontsize=fontsize)
+        Axes.set_xmargin(left, 0.01)
+        if right is not None:
+            Axes.tick_params(right, axis="x", labelbottom=False)
+            Axes.tick_params(right, labelsize=fontsize)
+            Axes.set_xmargin(right, 0.01)
+
     times = x_data.to_numpy()
-    plotted_names = [[], []]
     problems = []
     resampled_names = []
     filled_names = []
-    selected = sum((len(Axes.get_lines(axes)) for axes in source_axes), 0)
+    selected = sum(len(names) for names in groups)
     time_unit = str(selector_unit(x_data.name)).strip().lower()
     if time_unit.startswith("[") and time_unit.endswith("]"):
         time_unit = time_unit[1:-1].strip()
@@ -438,10 +536,8 @@ def redraw_spectrum():
     elif selected == 0:
         problems.append("Select one or more Y signals in the Plot tab")
     else:
-        for source, target, names in zip(source_axes, target_axes,
-                                         plotted_names):
-            for line in Axes.get_lines(source):
-                name = Line2D.get_label(line)
+        for target, side, selection, names in targets:
+            for name in selection:
                 try:
                     samples = spectrum_signal_values(name)
                     sample_times = times
@@ -472,16 +568,17 @@ def redraw_spectrum():
                           alpha=0.9, linewidth=2)
                 names.append(name)
 
-    for axes, names in zip(target_axes, plotted_names):
-        Axes.set_ylabel(axes, spectrum_axis_label(names), fontsize=FONTSIZE)
-        show_left = bool(names) and axes is spectrum_axes_left
-        show_right = bool(names) and axes is spectrum_axes_right
+    for axes, side, selection, names in targets:
+        Axes.set_ylabel(axes, spectrum_axis_label(names) if names else "",
+                        fontsize=fontsize)
+        show_left = bool(names) and side == "left"
+        show_right = bool(names) and side == "right"
         Axes.tick_params(axes, axis="y", left=show_left,
                          labelleft=show_left, right=show_right,
                          labelright=show_right)
         if names:
-            Axes.legend(axes, fontsize=max(10, FONTSIZE // 2),
-                        loc="upper left" if axes is spectrum_axes_left
+            Axes.legend(axes, fontsize=max(8, fontsize // 2),
+                        loc="upper left" if side == "left"
                         else "upper right")
 
     if problems:
@@ -504,6 +601,10 @@ def redraw_spectrum():
         if not time_unit:
             message += " · X axis assumed to be in seconds"
     Gtk.Label.set_text(spectrum_status, message)
+    # Refreshes refit frequency and amplitude limits, so old history
+    # entries must not restore stale limits or reference removed axes.
+    if spectrum_canvas.toolbar is not None:
+        spectrum_canvas.toolbar.update()
     FigureCanvas.draw(spectrum_canvas)
     return
 
@@ -945,6 +1046,134 @@ def on_selector_search_changed(search_entry):
     return
 
 
+def add_layout_controls(parent):
+    mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+    Gtk.Box.append(mode_row, Gtk.Label(label="Plot layout"))
+    mode = Gtk.DropDown.new_from_strings(["Manual", "Automatic"])
+    Gtk.DropDown.set_selected(mode, int(automatic_layout))
+    Gtk.Box.append(mode_row, mode)
+    Gtk.Box.append(parent, mode_row)
+    layout_controls["mode"] = mode
+
+    options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    for key, label, minimum, maximum, step, factor in (
+            ("minimum_relative_amplitude", "Min. amplitude (%)",
+             1, 100, 1, 100),
+            ("same_unit_slack", "Same-unit slack factor", 1, 10, 0.25, 1)):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        Gtk.Box.append(row, Gtk.Label(label=label))
+        spin = Gtk.SpinButton.new_with_range(minimum, maximum, step)
+        Gtk.SpinButton.set_digits(spin, 0 if factor == 100 else 2)
+        Gtk.SpinButton.set_numeric(spin, True)
+        Gtk.SpinButton.set_value(spin, layout_settings[key] * factor)
+        spin.layout_key = key
+        spin.layout_factor = factor
+        Gtk.SpinButton.connect(spin, "value-changed", on_layout_setting_changed)
+        Gtk.Box.append(row, spin)
+        Gtk.Box.append(options, row)
+    effective = Gtk.Label()
+    Gtk.Box.append(options, effective)
+    regroup = Gtk.Button(label="Regroup axes")
+    Gtk.Button.set_tooltip_text(regroup, "Recalculate groups for the visible X range")
+    Gtk.Button.connect(regroup, "clicked", on_regroup_axes_clicked)
+    Gtk.Box.append(options, regroup)
+    Gtk.Box.append(parent, options)
+    layout_controls["options"] = options
+    layout_controls["effective"] = effective
+    Gtk.DropDown.connect(mode, "notify::selected", on_layout_mode_changed)
+    refresh_layout_selector()
+
+
+def refresh_layout_selector():
+    """Synchronize widgets without treating programmatic updates as input."""
+    global updating_layout_selector
+    updating_layout_selector = True
+    try:
+        assignments = {name: f"{index // 2 + 1} · {'L' if index % 2 == 0 else 'R'}"
+                       for index, group in enumerate(plot_groups or [])
+                       for name in group}
+        for name, item in layout_selector_rows.items():
+            for side, button in (("left", item.y_button_left),
+                                 ("right", item.y_button_right)):
+                Gtk.Widget.set_visible(button, not automatic_layout)
+                Gtk.CheckButton.set_active(button, name in manual_selection[side])
+            Gtk.Widget.set_visible(item.y_button_auto, automatic_layout)
+            Gtk.CheckButton.set_active(item.y_button_auto, name in automatic_selection)
+            Gtk.Widget.set_visible(item.assignment_label, automatic_layout)
+            Gtk.Label.set_text(item.assignment_label, assignments.get(name, "—"))
+        if "mode" in layout_controls:
+            Gtk.DropDown.set_selected(layout_controls["mode"], int(automatic_layout))
+            Gtk.Widget.set_visible(layout_controls["options"], automatic_layout)
+            effective = (100 * layout_settings["minimum_relative_amplitude"]
+                         / layout_settings["same_unit_slack"])
+            Gtk.Label.set_text(layout_controls["effective"],
+                               f"Same-unit minimum: {effective:.3g}%")
+        for entry in layout_controls.get("custom_labels", ()):
+            Gtk.Widget.set_sensitive(entry, not automatic_layout)
+    finally:
+        updating_layout_selector = False
+
+
+def regroup_automatic_layout(*, preserve_x=True):
+    """Assign selected signals using the current viewport, then redraw."""
+    valid = set(data_frame.columns) | set(named_value_by_display_name)
+    automatic_selection[:] = [name for name in automatic_selection if name in valid]
+    if x_data is None or data_frame.empty:
+        groups = []
+    else:
+        signals = {name: (named_value_by_display_name[name]["value"]
+                          if name in named_value_by_display_name else data_frame[name])
+                   for name in automatic_selection}
+        units = {name: selector_unit(name) for name in signals}
+        ranges = calculate_signal_ranges(
+            x_data, signals, units,
+            x_limits=selection_x_limits() if preserve_x else None)
+        groups = group_signals(ranges, previous_groups=plot_groups or [],
+                               **layout_settings)
+    set_plot_groups(groups, preserve_x=preserve_x)
+    refresh_layout_selector()
+
+
+def set_automatic_layout(enabled):
+    global automatic_layout
+    if enabled == automatic_layout:
+        return
+    automatic_layout = enabled
+    if enabled:
+        automatic_selection[:] = list(dict.fromkeys(
+            manual_selection["left"] + manual_selection["right"]))
+        regroup_automatic_layout()
+    else:
+        # Restore prior sides for signals still selected (including both
+        # sides), and put newly selected signals on the manual left axis.
+        for names in manual_selection.values():
+            names[:] = [name for name in names if name in automatic_selection]
+        assigned = set(manual_selection["left"] + manual_selection["right"])
+        manual_selection["left"].extend(name for name in automatic_selection
+                                         if name not in assigned)
+        set_plot_groups(None)
+        refresh_layout_selector()
+
+
+def on_layout_mode_changed(dropdown, property_spec=None):
+    if not updating_layout_selector:
+        set_automatic_layout(Gtk.DropDown.get_selected(dropdown) == 1)
+
+
+def on_layout_setting_changed(spin):
+    layout_settings[spin.layout_key] = (Gtk.SpinButton.get_value(spin)
+                                        / spin.layout_factor)
+    if automatic_layout:
+        regroup_automatic_layout()
+    else:
+        refresh_layout_selector()
+
+
+def on_regroup_axes_clicked(button):
+    if automatic_layout:
+        regroup_automatic_layout()
+
+
 def reconfigure_plots_and_buttons(selection_scroll):
     global x_button_group, data_frame, pre_plots
 
@@ -952,10 +1181,19 @@ def reconfigure_plots_and_buttons(selection_scroll):
     namespace_boxes = {}
     ns_colors = {}
 
+    clear_plot_artists()
+    layout_selector_rows.clear()
+    previous_selection = {side: set(names)
+                          for side, names in manual_selection.items()}
+    for names in manual_selection.values():
+        names.clear()
+
     if data_frame.empty:
-        clean_plotted_get_list()
         x_button_group = None
         pre_plots = []
+        automatic_selection.clear()
+        if automatic_layout:
+            regroup_automatic_layout(preserve_x=False)
         Axes.set_xlabel(axes_left, "", fontsize=FONTSIZE)
         configure_y_axis_labels_and_ticks()
         put_legends()
@@ -965,13 +1203,16 @@ def reconfigure_plots_and_buttons(selection_scroll):
 
     names = [str(name) for name in data_frame.columns]
     names.extend(sorted(named_value_by_display_name))
+    automatic_selection[:] = [name for name in automatic_selection if name in names]
     name_first = names[0]
     x_button_group = None
 
     ns_first = str.split(name_first, ".")[0]
     first_box = selector_parent_box(buttons_box, name_first, namespace_boxes)
 
-    if any(p.startswith("ref_") or p.startswith("reference") for p in str.split(name_first, ".")):
+    if automatic_layout and name_first in colors and name_first in styles:
+        ns_colors[ns_first] = colors[name_first]
+    elif any(p.startswith("ref_") or p.startswith("reference") for p in str.split(name_first, ".")):
         colors[name_first] = "black"
         styles[name_first] = "dotted"
     else:
@@ -980,21 +1221,19 @@ def reconfigure_plots_and_buttons(selection_scroll):
         styles[name_first] = "solid"
 
     colors[name_first] = configured_plot_color(name_first, colors[name_first])
+    if automatic_layout:
+        for side in manual_selection:
+            if name_first in previous_selection[side]:
+                set_manual_selection(name_first, side, True)
     add_buttons(name_first, first_box)
 
-    plotted_left = []
-    plotted_right = []
-    if len(pre_plots) == 0:
-        plotted_left, plotted_right = clean_plotted_get_list()
-
     for name in names[1:]:
-        left = False
-        right = False
-
         ns = str.split(name, ".")[0]
         is_ref = any(p.startswith("ref_") or p.startswith("reference") for p in str.split(name, "."))
 
-        if is_ref:
+        if automatic_layout and name in colors and name in styles:
+            ns_colors.setdefault(ns, colors[name])
+        elif is_ref:
             colors[name] = "black"
             styles[name] = "dotted"
         else:
@@ -1005,28 +1244,35 @@ def reconfigure_plots_and_buttons(selection_scroll):
 
         colors[name] = configured_plot_color(name, colors[name])
 
-        if name in pre_plots:
+        if automatic_layout:
+            for side in manual_selection:
+                if name in previous_selection[side]:
+                    set_manual_selection(name, side, True)
+        elif name in pre_plots:
             if not is_ref:
                 styles[name] = "solid"
+            set_manual_selection(name, "left", True)
             add_plot(name, axes_left)
-            left = True
         elif len(pre_plots) == 0:
-            if name in plotted_left:
+            if name in previous_selection["left"]:
                 if not is_ref:
                     styles[name] = "solid"
+                set_manual_selection(name, "left", True)
                 add_plot(name, axes_left)
-                left = True
-            if name in plotted_right:
+            if name in previous_selection["right"]:
                 if not is_ref:
                     styles[name] = "dashed"
+                set_manual_selection(name, "right", True)
                 add_plot(name, axes_right)
-                right = True
 
         parent_box = selector_parent_box(buttons_box, name, namespace_boxes)
-        add_buttons(name, parent_box, left=left, right=right)
+        add_buttons(name, parent_box)
 
     pre_plots = []
-    Axes.set_xlabel(axes_left, x_data.name, fontsize=FONTSIZE)
+    if automatic_layout:
+        regroup_automatic_layout(preserve_x=False)
+    else:
+        Axes.set_xlabel(axes_left, x_data.name, fontsize=FONTSIZE)
     configure_y_axis_labels_and_ticks()
     put_legends()
 
@@ -1038,26 +1284,145 @@ def reconfigure_plots_and_buttons(selection_scroll):
     return
 
 
-def clean_plotted_get_list():
-    plotted_left = []
-    plotted_right = []
+def set_manual_selection(name, side, active):
+    """Update selection without creating or removing any plot artists."""
+    names = manual_selection[side]
+    if active:
+        if name in names:
+            return False
+        names.append(name)
+    else:
+        if name not in names:
+            return False
+        names.remove(name)
+    return True
 
-    for line in list(Axes.get_lines(axes_left)):
-        list.append(plotted_left, Line2D.get_label(line))
-        Line2D.remove(line)
-    for line in list(Axes.get_lines(axes_right)):
-        list.append(plotted_right, Line2D.get_label(line))
-        Line2D.remove(line)
 
-    return plotted_left, plotted_right
+def rebuild_plot_subplots(figure, right_axes):
+    """Replace the time-domain axes, sharing X across every subplot."""
+    global axes_left, axes_right, plot_subplots
+
+    for left, right in plot_subplots:
+        for axes in (right, left):
+            if axes is not None and axes in figure.axes:
+                figure.delaxes(axes)
+
+    plot_subplots = []
+    for index, has_right in enumerate(right_axes):
+        first = plot_subplots[0][0] if plot_subplots else None
+        left = figure.add_subplot(len(right_axes), 1, index + 1,
+                                  sharex=first)
+        left.grid(True)
+        right = left.twinx() if has_right else None
+        plot_subplots.append((left, right))
+    axes_left, axes_right = plot_subplots[0]
+    # Navigation entries refer to specific Axes instances. Discard them
+    # whenever those instances are replaced.
+    toolbar = figure.canvas.toolbar
+    if toolbar is not None:
+        toolbar.update()
 
 
-def get_axes_label_from_units(axes):
+def plot_axis_assignments():
+    """Yield (axis, side, selected names) for every time-domain axis."""
+    for index, (left, right) in enumerate(plot_subplots):
+        if plot_groups is None:
+            left_names = manual_selection["left"]
+            right_names = manual_selection["right"]
+        else:
+            left_names = plot_groups[2 * index] if plot_groups else []
+            right_names = (plot_groups[2 * index + 1]
+                           if 2 * index + 1 < len(plot_groups) else [])
+        yield left, "left", left_names
+        if right is not None:
+            yield right, "right", right_names
+
+
+def selection_x_limits():
+    """Capture the current viewport only for finite monotonic numeric X.
+
+    With no previous selection or explicitly set limits, the first plot
+    should autoscale to the data instead of preserving an empty viewport.
+    """
+    if (not plot_subplots or x_data is None or x_data.empty
+            or not pd.api.types.is_numeric_dtype(x_data.dtype)
+            or pd.api.types.is_complex_dtype(x_data.dtype)
+            or not (x_data.is_monotonic_increasing
+                    or x_data.is_monotonic_decreasing)
+            or not np.all(np.isfinite(x_data.to_numpy(dtype=np.float64,
+                                                       na_value=np.nan)))):
+        return None
+    assignments = list(plot_axis_assignments())
+    if (any(not Axes.get_autoscalex_on(axes) for axes, _, _ in assignments)
+            or any(names and axes.has_data() for axes, _, names in assignments)):
+        return Axes.get_xlim(axes_left)
+    return None
+
+
+def set_plot_groups(groups, *, preserve_x=True):
+    """Render ordered scale groups, or restore manual layout with None.
+
+    Grouped selection does not overwrite manual assignments.
+    Each nonempty group occupies one Y axis, with two groups per subplot.
+    Set preserve_x=False when the X data has changed and needs a full fit.
+    """
+    global plot_groups
+
+    if groups is not None:
+        groups = [list(names) for names in groups]
+        seen = set()
+        for names in groups:
+            if not names:
+                raise ValueError("Scale groups must not be empty")
+            for name in names:
+                if name in seen:
+                    raise ValueError(f"Duplicate grouped signal: {name}")
+                if (name not in data_frame.columns
+                        and name not in named_value_by_display_name):
+                    raise ValueError(f"Unknown grouped signal: {name}")
+                seen.add(name)
+
+    if groups is None:
+        right_axes = (True,)
+    else:
+        right_axes = tuple(index + 1 < len(groups)
+                           for index in range(0, len(groups), 2)) or (False,)
+    current = tuple(right is not None for left, right in plot_subplots)
+    x_limits = selection_x_limits() if preserve_x else None
+    rebuilt = current != right_axes
+    previously_empty = not any(names for _, _, names in plot_axis_assignments())
+    plot_groups = groups
+    if rebuilt:
+        rebuild_plot_subplots(canvas.figure, right_axes)
+    else:
+        clear_plot_artists()
+
+    for axes, side, names in plot_axis_assignments():
+        for name in names:
+            add_plot(name, axes)
+    # A rebuilt layout needs a full-range baseline for Home. When the
+    # empty layout is populated again, its old full-range entry is invalid.
+    has_signals = any(names for _, _, names in plot_axis_assignments())
+    reset_history = (rebuilt or not preserve_x
+                     or (previously_empty and has_signals and x_limits is not None))
+    if reset_history and not rebuilt and canvas.toolbar is not None:
+        canvas.toolbar.update()
+    redraw_plots(full=reset_history or x_limits is None,
+                 autoscale_y=x_limits is not None, x_limits=x_limits,
+                 seed_history=reset_history and has_signals)
+
+
+def clear_plot_artists():
+    for axes, side, names in plot_axis_assignments():
+        for line in list(Axes.get_lines(axes)):
+            Line2D.remove(line)
+
+
+def get_axes_label_from_units(names):
     labels = []
     seen = set()
 
-    for line in Axes.get_lines(axes):
-        name = Line2D.get_label(line)
+    for name in names:
         unit = selector_unit(name)
         unit = str(unit).strip()
         if unit == "":
@@ -1073,49 +1438,43 @@ def get_axes_label_from_units(axes):
     if len(labels) > 0:
         return ", ".join(labels)
 
-    names = ""
-    for line in Axes.get_lines(axes):
-        name = Line2D.get_label(line)
-        names += f" {name} "
-    return names
+    return "".join(f" {name} " for name in names)
 
 
-def configure_y_axis_labels_and_ticks(new_custom_label=None, axes=None):
-    global custom_labels
-
+def configure_y_axis_labels_and_ticks(new_custom_label=None, side=None):
     if new_custom_label is not None:
-        name = "left" if axes is axes_left else "right"
-        custom_labels[name] = new_custom_label
+        custom_labels[side] = new_custom_label
 
-    has_left_plots = len(Axes.get_lines(axes_left)) != 0
-    has_right_plots = len(Axes.get_lines(axes_right)) != 0
-
-    if has_left_plots:
-        Axes.tick_params(axes_left, axis='y', left=True, labelleft=True)
-    else:
-        Axes.tick_params(axes_left, axis='y', left=False, labelleft=False)
-    if has_right_plots:
-        Axes.tick_params(axes_right, axis='y', right=True, labelright=True)
-    else:
-        Axes.tick_params(axes_right, axis='y', right=False, labelright=False)
-
-    Axes.ticklabel_format(axes_left, useOffset=False)
-    Axes.ticklabel_format(axes_right, useOffset=False)
-
-    label_left = get_axes_label_from_units(axes_left)
-    label_right = get_axes_label_from_units(axes_right)
-
-    if custom_labels["left"] is not None:
-        label_left = custom_labels["left"]
-    if custom_labels["right"] is not None:
-        label_right = custom_labels["right"]
-
-    Axes.set_ylabel(axes_left, label_left, fontsize=FONTSIZE)
-    Axes.set_ylabel(axes_right, label_right, fontsize=FONTSIZE)
-    return
+    fontsize = max(9, round(FONTSIZE / np.sqrt(max(1, len(plot_subplots)))))
+    for axes, axis_side, names in plot_axis_assignments():
+        active = bool(names)
+        Axes.tick_params(axes, labelsize=fontsize)
+        if axis_side == "left":
+            Axes.tick_params(axes, axis="y", left=active, labelleft=active)
+        else:
+            Axes.tick_params(axes, axis="y", right=active, labelright=active)
+        # Categorical axes do not have a ScalarFormatter.
+        for axis in (axes.xaxis, axes.yaxis):
+            formatter = axis.get_major_formatter()
+            if hasattr(formatter, "set_useOffset"):
+                formatter.set_useOffset(False)
+        label = get_axes_label_from_units(names)
+        if plot_groups is None and custom_labels[axis_side] is not None:
+            label = custom_labels[axis_side]
+        Axes.set_ylabel(axes, label, fontsize=fontsize)
 
 
-def add_buttons(name, buttons_box, left=False, right=False):
+def configure_plot_x_labels():
+    """Show the common X label and tick labels on the bottom subplot."""
+    fontsize = max(9, round(FONTSIZE / np.sqrt(max(1, len(plot_subplots)))))
+    for index, (left, right) in enumerate(plot_subplots):
+        bottom = index == len(plot_subplots) - 1
+        left.tick_params(axis="x", labelbottom=bottom)
+        label = x_data.name if bottom and x_data is not None else ""
+        left.set_xlabel(label, fontsize=fontsize)
+
+
+def add_buttons(name, buttons_box):
     global x_button_group
 
     def _set_margins(button):
@@ -1123,8 +1482,10 @@ def add_buttons(name, buttons_box, left=False, right=False):
         Gtk.Button.set_margin_start(button, 2)
 
     x_button = Gtk.CheckButton(group=x_button_group)
-    y_button_left = Gtk.CheckButton(active=left)
-    y_button_right = Gtk.CheckButton(active=right)
+    y_button_left = Gtk.CheckButton(active=name in manual_selection["left"])
+    y_button_right = Gtk.CheckButton(active=name in manual_selection["right"])
+    y_button_auto = Gtk.CheckButton(label="Y", active=name in automatic_selection)
+    assignment_label = Gtk.Label(label="—")
     named_value = named_value_by_display_name.get(name)
     info = column_registry.get(name)
     if info is not None:
@@ -1142,6 +1503,8 @@ def add_buttons(name, buttons_box, left=False, right=False):
     Gtk.Button.set_tooltip_text(x_button, "Set as x axis")
     Gtk.Button.set_tooltip_text(y_button_left, "Plot on left axis")
     Gtk.Button.set_tooltip_text(y_button_right, "Plot on right axis")
+    Gtk.Button.set_tooltip_text(y_button_auto, "Plot with automatic axis assignment")
+    Gtk.Widget.set_tooltip_text(assignment_label, "Assigned subplot and Y axis")
     Gtk.Button.set_tooltip_text(style_button, "Change line style")
     Gtk.Button.set_tooltip_text(color_button, "Change line color")
     Gtk.Button.set_tooltip_text(delete_button, "Delete from data")
@@ -1154,12 +1517,14 @@ def add_buttons(name, buttons_box, left=False, right=False):
         Gtk.Button.set_tooltip_text(delete_button,
                                     "Metadata is saved separately")
 
-    y_button_left.axes = axes_left
-    y_button_right.axes = axes_right
+    y_button_left.side = "left"
+    y_button_right.side = "right"
+    y_button_auto.side = "automatic"
 
     _set_margins(x_button)
     _set_margins(y_button_left)
     _set_margins(y_button_right)
+    _set_margins(y_button_auto)
 
     if x_button_group is None:
         x_button_group = x_button
@@ -1168,6 +1533,7 @@ def add_buttons(name, buttons_box, left=False, right=False):
     Gtk.CheckButton.connect(x_button, "toggled", on_x_button_toggled)
     Gtk.CheckButton.connect(y_button_left, "toggled", on_y_button_toggled)
     Gtk.CheckButton.connect(y_button_right, "toggled", on_y_button_toggled)
+    Gtk.CheckButton.connect(y_button_auto, "toggled", on_y_button_toggled)
     if named_value is None:
         Gtk.EditableLabel.connect(item_label, "notify::editing", on_item_label_notify_editing)
     Gtk.Button.connect(style_button, "clicked", on_style_button_click)
@@ -1178,13 +1544,22 @@ def add_buttons(name, buttons_box, left=False, right=False):
     item.name = name
     item.y_button_left = y_button_left
     item.y_button_right = y_button_right
+    item.y_button_auto = y_button_auto
+    item.assignment_label = assignment_label
+    layout_selector_rows[name] = item
     item.unit_label = unit_label
 
     Gtk.Box.append(item, x_button)
     Gtk.Box.append(item, y_button_left)
     Gtk.Box.append(item, y_button_right)
+    Gtk.Box.append(item, y_button_auto)
     Gtk.Box.append(item, item_label)
     Gtk.Box.append(item, unit_label)
+    Gtk.Box.append(item, assignment_label)
+    Gtk.Widget.set_visible(y_button_left, not automatic_layout)
+    Gtk.Widget.set_visible(y_button_right, not automatic_layout)
+    Gtk.Widget.set_visible(y_button_auto, automatic_layout)
+    Gtk.Widget.set_visible(assignment_label, automatic_layout)
     Gtk.Box.append(item, style_button)
     Gtk.Box.append(item, color_button)
     Gtk.Box.append(item, delete_button)
@@ -1316,10 +1691,8 @@ def on_save_range_button_clicked(save_range_button):
 
 def on_title_button_clicked(title_button):
     active = Gtk.CheckButton.get_active(title_button)
-    if active:
-        Axes.set_title(axes_left, filebase)
-    else:
-        Axes.set_title(axes_left, "")
+    # The title belongs to the entire figure, not to any replaceable axis.
+    canvas.figure.suptitle(filebase).set_visible(active)
     redraw_plots()
     return
 
@@ -1328,7 +1701,7 @@ def on_custom_label_activate(entry):
     buffer = Gtk.Entry.get_buffer(entry)
     text = Gtk.EntryBuffer.get_text(buffer)
 
-    configure_y_axis_labels_and_ticks(text, entry.axes)
+    configure_y_axis_labels_and_ticks(text, entry.side)
     redraw_plots()
     return
 
@@ -1377,22 +1750,21 @@ def on_item_label_notify_editing(editable_label, editing):
     styles[new_name] = styles.pop(old_name)
     colors[new_name] = colors.pop(old_name)
 
-    y_button_left = item.y_button_left
-    y_button_right = item.y_button_right
-    left = Gtk.CheckButton.get_active(y_button_left)
-    right = Gtk.CheckButton.get_active(y_button_right)
-
-    remove_plot(old_name, axes_left)
-    remove_plot(old_name, axes_right)
-
     if x_data.name == old_name:
         x_data = data_frame[new_name]
         Axes.set_xlabel(axes_left, x_data.name, fontsize=FONTSIZE)
 
-    if left:
-        add_plot(new_name, axes_left)
-    if right:
-        add_plot(new_name, axes_right)
+    if automatic_layout:
+        for names in (*manual_selection.values(), automatic_selection,
+                      *(plot_groups or [])):
+            names[:] = [new_name if name == old_name else name for name in names]
+    else:
+        for side, axes in (("left", axes_left), ("right", axes_right)):
+            if old_name in manual_selection[side]:
+                set_manual_selection(old_name, side, False)
+                set_manual_selection(new_name, side, True)
+                remove_plot(old_name, axes)
+                add_plot(new_name, axes)
 
     old_box = Gtk.Widget.get_parent(item)
     old_expander = Gtk.Widget.get_parent(old_box)
@@ -1411,13 +1783,18 @@ def on_item_label_notify_editing(editable_label, editing):
                 Gtk.Box.remove(buttons_box, old_expander)
 
     item.name = new_name
+    if old_name in layout_selector_rows:
+        layout_selector_rows[new_name] = layout_selector_rows.pop(old_name)
     if label_text != new_info.source_name:
         Gtk.EditableLabel.set_text(editable_label, new_info.source_name)
     if hasattr(item, "unit_label"):
         Gtk.Label.set_text(item.unit_label, display_unit(new_info.unit))
     Gtk.Widget.set_tooltip_text(editable_label,
                                 f"Expression name: {new_name}")
-    redraw_plots()
+    if automatic_layout and new_name in automatic_selection:
+        regroup_automatic_layout()
+    else:
+        redraw_plots()
     return
 
 
@@ -1426,19 +1803,7 @@ def on_style_button_click(style_button):
 
     styles[name] = next(styles_cycle)
 
-    left = False
-    right = False
-
-    for line in Axes.get_lines(axes_left):
-        if Line2D.get_label(line) == name:
-            left = True
-            break
-    for line in Axes.get_lines(axes_right):
-        if Line2D.get_label(line) == name:
-            right = True
-            break
-
-    reset_plot(name, left, right)
+    reset_plot(name)
     return
 
 
@@ -1451,19 +1816,7 @@ def on_color_button_click(color_button):
     if info is not None:
         info.color = colors[name]
 
-    left = False
-    right = False
-
-    for line in Axes.get_lines(axes_left):
-        if Line2D.get_label(line) == name:
-            left = True
-            break
-    for line in Axes.get_lines(axes_right):
-        if Line2D.get_label(line) == name:
-            right = True
-            break
-
-    reset_plot(name, left, right)
+    reset_plot(name)
     return
 
 
@@ -1483,9 +1836,18 @@ def on_delete_button_click(delete_button):
         del styles[name]
         column_registry.remove(name)
 
-        remove_plot(name, axes_left)
-        remove_plot(name, axes_right)
-        redraw_plots(autoscale_y=True)
+        layout_selector_rows.pop(name, None)
+        if automatic_layout:
+            for side in manual_selection:
+                set_manual_selection(name, side, False)
+            if name in automatic_selection:
+                automatic_selection.remove(name)
+                regroup_automatic_layout()
+        else:
+            for side, axes in (("left", axes_left), ("right", axes_right)):
+                set_manual_selection(name, side, False)
+                remove_plot(name, axes)
+            redraw_plots(autoscale_y=True)
 
         parent_box = Gtk.Widget.get_parent(item)
         parent_expander = Gtk.Widget.get_parent(parent_box)
@@ -1516,46 +1878,56 @@ def on_x_button_toggled(x_button):
 
     x_data = data_frame[name]
 
-    plotted_left, plotted_right = clean_plotted_get_list()
+    if automatic_layout:
+        regroup_automatic_layout(preserve_x=False)
+        return
 
-    for name in plotted_left:
-        add_plot(name, axes_left)
-    for name in plotted_right:
-        add_plot(name, axes_right)
+    clear_plot_artists()
+    for axes, side, names in plot_axis_assignments():
+        for name in names:
+            add_plot(name, axes)
 
-    Axes.set_xlabel(axes_left, x_data.name, fontsize=FONTSIZE)
+    # Previous history entries use coordinates of a different X column.
+    if canvas.toolbar is not None:
+        canvas.toolbar.update()
     redraw_plots(full=True)
     return
 
 
 def on_y_button_toggled(y_button):
+    if updating_layout_selector:
+        return
     name = get_button_name(y_button)
 
-    axes = y_button.axes
+    side = y_button.side
+    if side == "automatic":
+        if not automatic_layout:
+            return
+        active = Gtk.CheckButton.get_active(y_button)
+        if active and name not in automatic_selection:
+            automatic_selection.append(name)
+        elif not active and name in automatic_selection:
+            automatic_selection.remove(name)
+        else:
+            return
+        regroup_automatic_layout()
+        return
+    if automatic_layout:
+        return
+    axes = axes_left if side == "left" else axes_right
     active = Gtk.CheckButton.get_active(y_button)
     is_ref = any(p.startswith("ref_") or p.startswith("reference") for p in str.split(name, "."))
 
-    # Capture the shared X viewport before adding or removing artists can
-    # request autoscaling. The first plot must still fit the full data range.
-    x_limits = None
-    if (pd.api.types.is_numeric_dtype(x_data.dtype)
-            and not pd.api.types.is_complex_dtype(x_data.dtype)
-            and (x_data.is_monotonic_increasing
-                 or x_data.is_monotonic_decreasing)
-            and np.all(np.isfinite(x_data.to_numpy(dtype=np.float64,
-                                                   na_value=np.nan)))):
-        if not Axes.get_autoscalex_on(axes_left):
-            x_limits = Axes.get_xlim(axes_left)
-        elif not Axes.get_autoscalex_on(axes_right):
-            x_limits = Axes.get_xlim(axes_right)
-        elif Axes.get_lines(axes_left) or Axes.get_lines(axes_right):
-            x_limits = Axes.get_xlim(axes_left)
+    x_limits = selection_x_limits()
+
+    if not set_manual_selection(name, side, active):
+        return
 
     if active:
         if is_ref:
             styles[name] = "dotted"
         else:
-            if axes is axes_left:
+            if side == "left":
                 styles[name] = "solid"
             else:
                 styles[name] = "dashed"
@@ -1706,20 +2078,38 @@ def on_entry_activate(entry):
         styles[name] = "dashed"
 
     parent_box = selector_parent_box(buttons_box, name)
-    add_buttons(name, parent_box, left=False, right=True)
-
-    add_plot(name, axes_right)
-    redraw_plots(autoscale_y=True)
+    if automatic_layout:
+        automatic_selection.append(name)
+        add_buttons(name, parent_box)
+        regroup_automatic_layout()
+    else:
+        set_manual_selection(name, "right", True)
+        add_buttons(name, parent_box)
+        add_plot(name, axes_right)
+        redraw_plots(autoscale_y=True)
     return
 
 
-def reset_plot(name, left, right):
-    if left:
-        remove_plot(name, axes_left)
-        add_plot(name, axes_left)
-    if right:
-        remove_plot(name, axes_right)
-        add_plot(name, axes_right)
+def reset_plot(name):
+    for axes, side, names in plot_axis_assignments():
+        if name not in names:
+            continue
+        if plot_groups is not None:
+            # Reuse the artist and its data without disturbing group order.
+            for line in Axes.get_lines(axes):
+                if Line2D.get_label(line) == name:
+                    Line2D.set_color(line, colors[name])
+                    if x_data.is_monotonic_increasing:
+                        Line2D.set_linestyle(line, styles[name])
+                    break
+            else:
+                add_plot(name, axes)
+        else:
+            remove_plot(name, axes)
+            add_plot(name, axes)
+            # Preserve the manual mode's historical rendering order.
+            set_manual_selection(name, side, False)
+            set_manual_selection(name, side, True)
 
     redraw_plots()
     return
@@ -1734,33 +2124,19 @@ def remove_plot(name, axes):
 
 
 def put_legends():
-    plotted_left = []
-    for line in Axes.get_lines(axes_left):
-        list.append(plotted_left, line)
-
-    names_left = [Line2D.get_label(line) for line in plotted_left]
-
-    if len(plotted_left) > 0:
-        Axes.legend(axes_left, plotted_left, names_left, fontsize=FONTSIZE, loc="upper left", bbox_to_anchor=(0.0, -0.1))
-    else:
-        legend_left = Axes.get_legend(axes_left)
-        if legend_left is not None:
-            legend_left.remove()
-
-    plotted_right = []
-    for line in Axes.get_lines(axes_right):
-        list.append(plotted_right, line)
-
-    names_right = [Line2D.get_label(line) for line in plotted_right]
-
-    if len(plotted_right) > 0:
-        Axes.legend(axes_right, plotted_right, names_right, fontsize=FONTSIZE, loc="upper right", bbox_to_anchor=(1.0, -0.1))
-    else:
-        legend_right = Axes.get_legend(axes_right)
-        if legend_right is not None:
-            legend_right.remove()
-
-    return
+    fontsize = max(9, round(FONTSIZE / np.sqrt(max(1, len(plot_subplots)))))
+    for axes, side, names in plot_axis_assignments():
+        plotted = list(Axes.get_lines(axes))
+        if plotted:
+            labels = [Line2D.get_label(line) for line in plotted]
+            left = side == "left"
+            Axes.legend(axes, plotted, labels, fontsize=fontsize,
+                        loc="upper left" if left else "upper right",
+                        bbox_to_anchor=(0.0 if left else 1.0, -0.1))
+        else:
+            legend = Axes.get_legend(axes)
+            if legend is not None:
+                legend.remove()
 
 
 def custom_ticks(axes):
@@ -1770,12 +2146,31 @@ def custom_ticks(axes):
 
 
 def rescale_visible_y(plot_axes=None, x_limits=None):
-    if plot_axes is None:
-        plot_axes = (axes_left, axes_right)
+    aligned = plot_axes is None
+    if aligned:
+        plot_axes = [axes for axes, side, names in plot_axis_assignments()]
     if x_limits is None:
         x_limits = Axes.get_xlim(axes_left)
 
     x_min, x_max = sorted(x_limits)
+    visible_slice = None
+    # Application-owned lines use the same X column in positional order.
+    # Search once rather than masking each full line. Explicitly supplied
+    # axes may contain unrelated X arrays; keep their per-line masking path.
+    if (aligned and x_data is not None and not x_data.empty
+            and pd.api.types.is_numeric_dtype(x_data.dtype)
+            and not pd.api.types.is_complex_dtype(x_data.dtype)
+            and (x_data.is_monotonic_increasing or x_data.is_monotonic_decreasing)):
+        common_x = x_data.to_numpy(dtype=np.float64, na_value=np.nan)
+        if np.isfinite(common_x[[0, -1]]).all():
+            if x_data.is_monotonic_increasing:
+                start = np.searchsorted(common_x, x_min, side="left")
+                stop = np.searchsorted(common_x, x_max, side="right")
+                visible_slice = slice(start, stop)
+            else:
+                start = np.searchsorted(common_x[::-1], x_min, side="left")
+                stop = np.searchsorted(common_x[::-1], x_max, side="right")
+                visible_slice = slice(len(common_x) - stop, len(common_x) - start)
     for axes in plot_axes:
         y_min = None
         y_max = None
@@ -1786,12 +2181,17 @@ def rescale_visible_y(plot_axes=None, x_limits=None):
             y_values = np.asarray(Line2D.get_ydata(line, orig=False))
             if x_values.size != y_values.size:
                 continue
-            visible = ((x_values >= x_min) & (x_values <= x_max)
-                       & np.isfinite(x_values) & np.isfinite(y_values))
+            if visible_slice is not None and x_values.size == len(common_x):
+                y_values = y_values[visible_slice]
+                visible = np.isfinite(y_values)
+            else:
+                visible = ((x_values >= x_min) & (x_values <= x_max)
+                           & np.isfinite(x_values) & np.isfinite(y_values))
             if not np.any(visible):
                 continue
-            line_y_min = np.min(y_values[visible])
-            line_y_max = np.max(y_values[visible])
+            finite_y = y_values[visible]
+            line_y_min = np.min(finite_y)
+            line_y_max = np.max(finite_y)
             y_min = line_y_min if y_min is None else min(y_min, line_y_min)
             y_max = line_y_max if y_max is None else max(y_max, line_y_max)
 
@@ -1805,30 +2205,38 @@ def rescale_visible_y(plot_axes=None, x_limits=None):
     return
 
 
-def redraw_plots(full=False, autoscale_y=False, x_limits=None):
+def redraw_plots(full=False, autoscale_y=False, x_limits=None,
+                 seed_history=False):
     configure_y_axis_labels_and_ticks()
+    configure_plot_x_labels()
 
-    Axes.set_xmargin(axes_left, 0.01)
-    Axes.set_xmargin(axes_right, 0.01)
-    Axes.set_ymargin(axes_left, 0.02)
-    Axes.set_ymargin(axes_right, 0.2)
+    for axes, side, names in plot_axis_assignments():
+        Axes.set_xmargin(axes, 0.01)
+        Axes.set_ymargin(axes, 0.02 if side == "left" else 0.2)
+        if full:
+            Axes.relim(axes)
+            Axes.autoscale(axes)
 
-    if full:
-        Axes.relim(axes_left)
-        Axes.relim(axes_right)
-        Axes.autoscale(axes_left)
-        Axes.autoscale(axes_right)
-    elif autoscale_y:
-        if x_limits is not None:
-            # Lock both twinned X axes before fitting Y to the visible data.
-            Axes.set_xlim(axes_left, x_limits, auto=False)
-        rescale_visible_y(x_limits=x_limits)
-
-    custom_ticks(axes_left)
-    custom_ticks(axes_right)
+    for axes, side, names in plot_axis_assignments():
+        custom_ticks(axes)
     put_legends()
 
+    toolbar = canvas.toolbar
+    if seed_history and toolbar is not None:
+        # Store the full-range view as Home in the reset navigation stack
+        # before applying the saved zoom.
+        toolbar.push_current()
+
+    if autoscale_y and (not full or x_limits is not None):
+        if x_limits is not None:
+            Axes.set_xlim(axes_left, x_limits, auto=False)
+            for axes, side, names in plot_axis_assignments():
+                Axes.set_autoscalex_on(axes, False)
+        rescale_visible_y(x_limits=x_limits)
+
     FigureCanvas.draw(canvas)
+    if seed_history and toolbar is not None and x_limits is not None:
+        toolbar.push_current()
     if (plot_notebook is not None
             and not data_frame.empty
             and Gtk.Notebook.get_current_page(plot_notebook)

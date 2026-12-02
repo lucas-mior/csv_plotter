@@ -195,12 +195,14 @@ class ExtendedTsvTests(unittest.TestCase):
         state["data_frame"] = pd.DataFrame()
         state["pre_plots"] = ["old"]
         state["named_values"] = [{"display_name": "parameters.a", "value": 1.}]
-        state["clean_plotted_get_list"] = MagicMock(return_value=([], []))
+        state["clear_plot_artists"] = MagicMock()
+        state["manual_selection"]["left"].append("old")
         scroll = type("Scroll", (), {})()
         state["reconfigure_plots_and_buttons"](scroll)
         self.assertEqual(scroll.child.children, [])
         self.assertEqual(state["pre_plots"], [])
-        state["clean_plotted_get_list"].assert_called_once()
+        state["clear_plot_artists"].assert_called_once()
+        self.assertEqual(state["manual_selection"], {"left": [], "right": []})
         source = Path(__file__).resolve().parents[1] / "csv_plotter.py"
         tree = ast.parse(source.read_text())
         nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef)

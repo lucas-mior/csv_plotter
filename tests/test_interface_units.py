@@ -16,6 +16,10 @@ class Widget:
         self.text = kwargs.get("label", "")
 
     @staticmethod
+    def set_visible(widget, visible):
+        widget.visible = visible
+
+    @staticmethod
     def set_tooltip_text(widget, text):
         widget.tooltip = text
 
@@ -35,6 +39,10 @@ class Box(Widget):
 
 
 class CheckButton(Widget):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.active = kwargs.get("active", False)
+
     @staticmethod
     def set_active(widget, active):
         widget.active = active
@@ -118,6 +126,10 @@ class InterfaceUnitTests(unittest.TestCase):
             "named_value_by_display_name": {},
             "metadata_name": lambda name: False,
             "x_button_group": None,
+            "automatic_layout": False, "automatic_selection": [],
+            "layout_selector_rows": {}, "layout_controls": {},
+            "updating_layout_selector": False, "plot_groups": None,
+            "manual_selection": {"left": [], "right": []},
             "axes_left": object(),
             "axes_right": object(),
             "on_x_button_toggled": lambda button: None,
@@ -141,10 +153,21 @@ class InterfaceUnitTests(unittest.TestCase):
                 ["time", "pressure", "pressure", "plant.p"],
                 [" [s]", " [bar]", " [Pa]", " [m^3]"]):
             self.assertEqual(item.name, name)
-            self.assertEqual(item.children[3].text, source)
-            self.assertEqual(item.children[4].text, unit)
-            self.assertEqual(item.children[3].tooltip,
+            self.assertEqual(item.children[4].text, source)
+            self.assertEqual(item.children[5].text, unit)
+            self.assertEqual(item.children[4].tooltip,
                              f"Expression name: {name}")
+
+    def test_buttons_reflect_manual_selection_and_store_logical_side(self):
+        self.state["manual_selection"]["right"].append("pressure_bar")
+        root = Box()
+        self.state["add_buttons"]("pressure_bar", root)
+        item = root.children[0]
+        self.assertFalse(item.y_button_left.active)
+        self.assertTrue(item.y_button_right.active)
+        self.assertEqual(item.y_button_left.side, "left")
+        self.assertEqual(item.y_button_right.side, "right")
+        self.assertFalse(hasattr(item.y_button_left, "axes"))
 
     def test_metadata_units_visible_too(self):
         self.state["named_value_by_display_name"] = {
@@ -154,8 +177,8 @@ class InterfaceUnitTests(unittest.TestCase):
         container = Box()
         self.state["add_buttons"]("parameters.k", container)
         item = container.children[0]
-        self.assertEqual(item.children[3].text, "k")
-        self.assertEqual(item.children[4].text, " [1/s]")
+        self.assertEqual(item.children[4].text, "k")
+        self.assertEqual(item.children[5].text, " [1/s]")
         self.assertFalse(item.children[0].sensitive)
 
     def test_units_previously_bracketed_are_not_bracketed_twice(self):

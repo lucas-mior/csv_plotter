@@ -17,6 +17,7 @@ case "$target" in
         install -Dm644 csv_plotter_units.py "${DESTDIR}${PREFIX}/bin/csv_plotter_units.py"
         install -Dm644 csv_plotter_metadata.py "${DESTDIR}${PREFIX}/bin/csv_plotter_metadata.py"
         install -Dm644 csv_plotter_fft.py "${DESTDIR}${PREFIX}/bin/csv_plotter_fft.py"
+        install -Dm644 csv_plotter_layout.py "${DESTDIR}${PREFIX}/bin/csv_plotter_layout.py"
         set +x
         ;;
     uninstall)
@@ -24,6 +25,7 @@ case "$target" in
         rm -f "${DESTDIR}${PREFIX}/bin/csv_plotter_units.py"
         rm -f "${DESTDIR}${PREFIX}/bin/csv_plotter_metadata.py"
         rm -f "${DESTDIR}${PREFIX}/bin/csv_plotter_fft.py"
+        rm -f "${DESTDIR}${PREFIX}/bin/csv_plotter_layout.py"
         ;;
     test)
         python -m unittest discover -s tests
