@@ -445,7 +445,7 @@ class DynamicSubplotTests(unittest.TestCase):
         toolbar.press_pan(MouseEvent("button_press_event", self.canvas,
                                      start_x, center_y, button=1, key="x"))
         toolbar.drag_pan(MouseEvent("motion_notify_event", self.canvas,
-                                    stop_x, center_y, button=1, key="x"))
+                                    stop_x, center_y, buttons={1}, key="x"))
         toolbar.release_pan(MouseEvent("button_release_event", self.canvas,
                                        stop_x, center_y, button=1, key="x"))
         new_limits = last.get_xlim()
