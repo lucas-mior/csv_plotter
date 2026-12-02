@@ -1535,6 +1535,22 @@ def on_y_button_toggled(y_button):
     active = Gtk.CheckButton.get_active(y_button)
     is_ref = any(p.startswith("ref_") or p.startswith("reference") for p in str.split(name, "."))
 
+    # Capture the shared X viewport before adding or removing artists can
+    # request autoscaling. The first plot must still fit the full data range.
+    x_limits = None
+    if (pd.api.types.is_numeric_dtype(x_data.dtype)
+            and not pd.api.types.is_complex_dtype(x_data.dtype)
+            and (x_data.is_monotonic_increasing
+                 or x_data.is_monotonic_decreasing)
+            and np.all(np.isfinite(x_data.to_numpy(dtype=np.float64,
+                                                   na_value=np.nan)))):
+        if not Axes.get_autoscalex_on(axes_left):
+            x_limits = Axes.get_xlim(axes_left)
+        elif not Axes.get_autoscalex_on(axes_right):
+            x_limits = Axes.get_xlim(axes_right)
+        elif Axes.get_lines(axes_left) or Axes.get_lines(axes_right):
+            x_limits = Axes.get_xlim(axes_left)
+
     if active:
         if is_ref:
             styles[name] = "dotted"
@@ -1547,7 +1563,8 @@ def on_y_button_toggled(y_button):
     else:
         remove_plot(name, axes)
 
-    redraw_plots(autoscale_y=True)
+    redraw_plots(full=x_limits is None, autoscale_y=x_limits is not None,
+                 x_limits=x_limits)
     return
 
 
@@ -1788,7 +1805,7 @@ def rescale_visible_y(plot_axes=None, x_limits=None):
     return
 
 
-def redraw_plots(full=False, autoscale_y=False):
+def redraw_plots(full=False, autoscale_y=False, x_limits=None):
     configure_y_axis_labels_and_ticks()
 
     Axes.set_xmargin(axes_left, 0.01)
@@ -1802,7 +1819,10 @@ def redraw_plots(full=False, autoscale_y=False):
         Axes.autoscale(axes_left)
         Axes.autoscale(axes_right)
     elif autoscale_y:
-        rescale_visible_y()
+        if x_limits is not None:
+            # Lock both twinned X axes before fitting Y to the visible data.
+            Axes.set_xlim(axes_left, x_limits, auto=False)
+        rescale_visible_y(x_limits=x_limits)
 
     custom_ticks(axes_left)
     custom_ticks(axes_right)
