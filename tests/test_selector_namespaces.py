@@ -310,6 +310,16 @@ class SelectorNamespaceTests(unittest.TestCase):
         self.assertEqual(self.state['styles']['a'], 'dashdot')
         self.state['regroup_automatic_layout'].assert_called_once_with(preserve_x=False)
 
+    def test_automatic_initial_selection_uses_command_line_names(self):
+        from unittest.mock import Mock
+        self.state['automatic_layout'] = True
+        self.state['pre_plots'] = ['b', 'missing', 'a']
+        self.state['regroup_automatic_layout'] = Mock()
+        self.configure(['time', 'a', 'b', 'c'])
+        self.assertEqual(self.state['automatic_selection'], ['a', 'b'])
+        self.assertEqual(self.state['pre_plots'], [])
+        self.state['regroup_automatic_layout'].assert_called_once_with(preserve_x=False)
+
     def test_automatic_rename_unit_edit_and_delete_update_selection(self):
         from unittest.mock import Mock
         root = self.configure(['time', 'a', 'b'])

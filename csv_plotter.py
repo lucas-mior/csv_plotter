@@ -72,7 +72,7 @@ plot_subplots = []
 plot_groups = None
 # Automatic selection is unique and ordered. Keep manual assignments as
 # preferences while automatic mode is active.
-automatic_layout = False
+automatic_layout = True
 automatic_selection = []
 layout_settings = {
     "minimum_relative_amplitude": DEFAULT_MINIMUM_RELATIVE_AMPLITUDE,
@@ -238,6 +238,7 @@ def on_have_filename_ready(dialog, async_result, data):
     custom_right_label_entry.side = "right"
     layout_controls["custom_labels"] = (custom_left_label_entry,
                                          custom_right_label_entry)
+    refresh_layout_selector()
 
     reload_button = Gtk.Button.new_from_icon_name("document-revert")
     save_button = Gtk.Button.new_from_icon_name("document-save")
@@ -1248,6 +1249,8 @@ def reconfigure_plots_and_buttons(selection_scroll):
             for side in manual_selection:
                 if name in previous_selection[side]:
                     set_manual_selection(name, side, True)
+            if name in pre_plots and name not in automatic_selection:
+                automatic_selection.append(name)
         elif name in pre_plots:
             if not is_ref:
                 styles[name] = "solid"

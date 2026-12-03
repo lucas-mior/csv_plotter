@@ -65,11 +65,11 @@ Interactively plot CSV, TSV (tab-separated), and HDF5 files.
 
 The **Plot layout** selector above the variable list offers two modes:
 
-- **Manual** (default): the existing single plot with independent left and
+- **Manual**: the existing single plot with independent left and
   right Y axes. Use the two Y checkboxes to assign a signal to either side
   or both sides. Custom left/right axis labels remain available.
-- **Automatic**: use the single Y checkbox to select a signal. The program
-  decides which signals can share a Y axis, creating another independent
+- **Automatic** (default): use the single Y checkbox to select a signal. The
+  program decides which signals can share a Y axis, creating another independent
   scale whenever necessary. There are up to two scales per subplot. The
   subplots are vertically stacked and share one X axis. The indicator
   `2 · L`, for example, means the left axis of the second subplot. Custom
