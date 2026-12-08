@@ -1,11 +1,13 @@
 """Column names, units and delimited-file I/O for csv_plotter."""
 
 import csv
+import hashlib
 from collections import Counter
 from dataclasses import dataclass
 import re
 import unicodedata
 
+import numpy as np
 import pandas as pd
 
 
@@ -184,6 +186,7 @@ class ColumnRegistry:
 
     def __init__(self, entries=()):
         self._entries = {entry.internal_name: entry for entry in entries}
+        self._aliases = {}
         if len(self._entries) != len(entries):
             raise ValueError("Duplicate internal column names")
 
@@ -206,6 +209,64 @@ class ColumnRegistry:
 
     def get(self, name):
         return self._entries.get(name)
+
+    def find_aliases(self, frame):
+        """Index identical nonempty numeric series, independent of units."""
+        self._aliases.clear()
+        if frame.empty:
+            return
+        buckets = {}
+        for name in frame.columns:
+            series = frame[name]
+            if (not pd.api.types.is_numeric_dtype(series.dtype)
+                    or pd.api.types.is_complex_dtype(series.dtype)):
+                continue
+            # Normalize zeros and NaNs for hashing. Confirm matches against
+            # the original values, without rounding integers to float64.
+            values = series.to_numpy(dtype=np.float64, na_value=np.nan,
+                                     copy=True)
+            values[values == 0] = 0
+            values[np.isnan(values)] = np.nan
+            digest = hashlib.blake2b(values, digest_size=16).digest()
+            groups = buckets.setdefault(digest, [])
+            for group in groups:
+                other = frame[group[0]]
+                if series.dtype == other.dtype:
+                    equal = series.equals(other)
+                else:
+                    equal = series.astype(object).equals(other.astype(object))
+                if equal:
+                    group.append(name)
+                    break
+            else:
+                groups.append([name])
+        for groups in buckets.values():
+            for group in groups:
+                if len(group) > 1:
+                    aliases = tuple(group)
+                    self._aliases.update((name, aliases) for name in group)
+
+    def aliases(self, name):
+        return self._aliases.get(name, (name,))
+
+    def alias_label(self, name):
+        return " == ".join(self.aliases(name))
+
+    def selected_alias(self, name, selection):
+        key = self.aliases(name)[0]
+        return next((selected for selected in selection
+                     if self.aliases(selected)[0] == key), None)
+
+    def unique_selection(self, names):
+        """Keep the first selected representative of each alias group."""
+        seen = set()
+        result = []
+        for name in names:
+            key = self.aliases(name)[0]
+            if key not in seen:
+                result.append(name)
+                seen.add(key)
+        return result
 
     def units(self):
         return {name: info.unit for name, info in self._entries.items()}
@@ -267,10 +328,22 @@ class ColumnRegistry:
         info = ColumnInfo(new_source_name, new_name, unit, info.color)
         del self._entries[old_name]
         self._entries[new_name] = info
+        if old_name in self._aliases:
+            aliases = tuple(new_name if name == old_name else name
+                            for name in self._aliases.pop(old_name))
+            self._aliases.update((name, aliases) for name in aliases)
         return info
 
     def remove(self, name):
         self._entries.pop(name, None)
+        if name in self._aliases:
+            aliases = tuple(alias for alias in self._aliases.pop(name)
+                            if alias != name)
+            for alias in aliases:
+                if len(aliases) > 1:
+                    self._aliases[alias] = aliases
+                else:
+                    self._aliases.pop(alias)
 
     def resolve_reference(self, label):
         """Resolve backtick names, allowing human-readable labels with units."""

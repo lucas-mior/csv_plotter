@@ -40,8 +40,8 @@ class Hdf5ColumnTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             original = Path(directory) / "sample.h5"
             with h5py.File(original, "w") as file:
-                file["data"] = np.array([[0., 2., 200000., 14.],
-                                         [1., 3., 300000., 15.]])
+                file["data"] = np.array([[0., 2., 200000., 2.],
+                                         [1., 3., 300000., 3.]])
                 file["names"] = np.array([b"time", b"pressure",
                                           b"pressure", b"pressure_bar"])
                 file["units"] = np.array([b"s", b"bar", b"Pa", b""])
@@ -77,6 +77,9 @@ class Hdf5ColumnTests(unittest.TestCase):
                 "pressure_bar_2").display_label, "pressure [bar]")
             self.assertEqual(state["column_registry"].get(
                 "pressure_pa").display_label, "pressure [Pa]")
+
+            self.assertEqual(state["column_registry"].alias_label(
+                "pressure_bar"), "pressure_bar_2 == pressure_bar")
 
             state["on_save_button_clicked"](None)
             saved = Path(directory) / "sample_new.h5"

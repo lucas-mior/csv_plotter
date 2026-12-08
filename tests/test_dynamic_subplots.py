@@ -19,6 +19,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
 from csv_plotter_layout import calculate_signal_ranges, group_signals
+from csv_plotter_units import ColumnRegistry
 
 
 FUNCTIONS = {
@@ -65,6 +66,7 @@ class DynamicSubplotTests(unittest.TestCase):
             "manual_selection": {"left": ["a"], "right": ["b"]},
             "custom_labels": {"left": None, "right": None},
             "data_frame": self.frame, "x_data": self.frame.time,
+            "column_registry": ColumnRegistry(),
             "colors": {name: "blue" for name in [*self.names, "reference"]},
             "styles": {name: "solid" for name in [*self.names, "reference"]},
             "named_value_by_display_name": {"reference": {"value": 50.}},

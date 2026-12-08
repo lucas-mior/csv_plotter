@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from csv_plotter_units import (
@@ -13,6 +14,30 @@ from csv_plotter_units import (
 
 
 class TsvUnitTests(unittest.TestCase):
+    def test_alias_detection_uses_exact_values_and_matching_missing_samples(self):
+        frame = pd.DataFrame({
+            "a": [0., 2., np.nan, 4.],
+            "b": [-0., 2., np.nan, 4.],
+            "near": [0., 2., np.nan, np.nextafter(4., 5.)],
+            "missing": [0., np.nan, 2., 4.],
+            "integer": [0, 1, 2, 3],
+            "float": [0., 1., 2., 3.],
+            "large_integer": [2**53 + 1] * 4,
+            "large_float": [float(2**53)] * 4,
+        })
+        registry = ColumnRegistry.from_columns(
+            frame.columns, [""] * len(frame.columns))
+        registry.find_aliases(frame)
+        self.assertEqual(registry.aliases("a"), ("a", "b"))
+        self.assertEqual(registry.aliases("near"), ("near",))
+        self.assertEqual(registry.aliases("missing"), ("missing",))
+        self.assertEqual(registry.aliases("float"), ("integer", "float"))
+        self.assertEqual(registry.aliases("large_float"), ("large_float",))
+        registry.rename("b", "renamed")
+        self.assertEqual(registry.alias_label("a"), "a == renamed")
+        registry.remove("a")
+        self.assertEqual(registry.alias_label("renamed"), "renamed")
+
     def test_split_cystemas_headers(self):
         examples = {
             "time[s]": ("time", "s"),

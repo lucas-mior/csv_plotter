@@ -217,6 +217,7 @@ class SelectorNamespaceTests(unittest.TestCase):
             'axes_right': self.axes_right,
             'metadata_name': lambda name: False,
             'clear_plot_artists': lambda: None,
+            'refresh_layout_selector': lambda: None,
             "automatic_layout": False, "automatic_selection": [],
             "layout_selector_rows": {}, "layout_controls": {},
             "updating_layout_selector": False, "plot_groups": None,

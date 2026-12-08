@@ -162,6 +162,17 @@ class SpectrumPlotTests(unittest.TestCase):
         self.state["styles"][name] = "dotted"
         self.state["colors"][name] = "green"
 
+    def test_aliases_share_one_spectrum_curve(self):
+        frame = self.state["data_frame"]
+        frame["plant.pressure"] = frame["pressure"]
+        self.registry.add("plant.pressure", "bar")
+        self.registry.find_aliases(frame)
+        self.state["redraw_spectrum"]()
+        left = self.state["spectrum_subplots"][0][0]
+        self.assertEqual(len(left.lines), 1)
+        self.assertEqual(left.lines[0].get_label(),
+                         "pressure == plant.pressure")
+
     def test_automatic_selection_mirrors_all_groups(self):
         self.state["automatic_layout"] = True
         self.add_extra_signal("extra", 2)

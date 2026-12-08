@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import matplotlib
 import numpy as np
 import pandas as pd
+from csv_plotter_units import ColumnRegistry
 
 matplotlib.use("Agg")
 from matplotlib.axes import Axes
@@ -86,7 +87,7 @@ class ColumnSelectionLimitsTests(unittest.TestCase):
                  "remove_plot", "clear_plot_artists", "set_manual_selection", "rescale_visible_y",
                  "redraw_plots", "custom_ticks", "reset_plot",
                  "plot_axis_assignments", "selection_x_limits", "configure_plot_x_labels",
-                 "on_style_button_click", "on_color_button_click",
+                 "on_style_button_click", "on_color_button_click", "plot_style_names",
                  "configure_y_axis_labels_and_ticks", "get_axes_label_from_units"}
         nodes = [node for node in tree.body
                  if isinstance(node, ast.FunctionDef) and node.name in names]
@@ -113,7 +114,8 @@ class ColumnSelectionLimitsTests(unittest.TestCase):
             "styles": {}, "colors": {"a": "blue", "b": "red"},
             "styles_cycle": cycle(["dotted"]),
             "colors_cycle": cycle(["green"]),
-            "column_registry": {},
+            "column_registry": ColumnRegistry(),
+            "refresh_layout_selector": lambda: None,
             "named_value_by_display_name": {}, "plot_notebook": None,
             "FONTSIZE": 22, "metadata_name": lambda name: False,
             "get_button_name": lambda button: button.name,

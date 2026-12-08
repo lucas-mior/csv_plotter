@@ -59,7 +59,7 @@ class ColorsHdf5Tests(unittest.TestCase):
         tree = ast.parse(path_source.read_text(encoding='utf-8'))
         nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                  and node.name in ('configured_plot_color',
-                                   'on_color_button_click', 'add_plot')]
+                                   'on_color_button_click', 'plot_style_names', 'add_plot')]
         exec(compile(ast.fix_missing_locations(
             ast.Module(body=nodes, type_ignores=[])), str(path_source),
             'exec'), state)

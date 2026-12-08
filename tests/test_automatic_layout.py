@@ -167,6 +167,33 @@ class AutomaticLayoutTests(unittest.TestCase):
         self.assertEqual(self.rows["a"].assignment_label.text, "1 · L")
         self.assertEqual(self.rows["b"].assignment_label.text, "1 · R")
 
+    def test_identical_columns_share_selection_curve_and_assignment(self):
+        self.frame["c"] = self.frame["a"]
+        self.frame["d"] = self.frame["a"]
+        self.state["column_registry"].find_aliases(self.frame)
+        self.state["refresh_layout_selector"]()
+        self.assertTrue(self.rows["c"].y_button_left.active)
+        self.assertTrue(self.rows["d"].y_button_left.active)
+        Gtk.CheckButton.set_active(self.rows["c"].y_button_left, False)
+        self.assertFalse(self.rows["a"].y_button_left.active)
+        self.assertFalse(self.rows["d"].y_button_left.active)
+        self.assertEqual(len(self.state["axes_left"].lines), 0)
+        Gtk.CheckButton.set_active(self.rows["d"].y_button_left, True)
+        self.assertEqual(self.state["manual_selection"]["left"], ["d"])
+        self.assertEqual(len(self.state["axes_left"].lines), 1)
+        self.assertEqual(self.state["axes_left"].get_legend().get_texts()[0]
+                         .get_text(), "a == c == d")
+        self.mode(True)
+        self.assertEqual(self.state["automatic_selection"], ["d", "b"])
+        for name in ("a", "c", "d"):
+            self.assertTrue(self.rows[name].y_button_auto.active)
+            self.assertEqual(self.rows[name].assignment_label.text,
+                             self.rows["d"].assignment_label.text)
+        self.toggle("a", False)
+        self.assertEqual(self.state["automatic_selection"], ["b"])
+        self.assertFalse(self.rows["c"].y_button_auto.active)
+        self.assertFalse(self.rows["d"].y_button_auto.active)
+
     def test_switch_and_select_third_scale_preserves_view_and_styles(self):
         self.zoom()
         self.state["styles"]["a"] = "dotted"

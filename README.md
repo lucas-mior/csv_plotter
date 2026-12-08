@@ -45,6 +45,13 @@ Interactively plot CSV, TSV (tab-separated), and HDF5 files.
   and carriage returns using Cystemas' metadata syntax
 - select which columns to plot, using either manual left/right Y-axis
   assignments or automatic, unit-aware grouping into stacked subplots
+- detect identical numeric columns (including matching missing samples) on
+  load or after adding an expression; selecting any alias selects the whole
+  group on that Y axis, with one curve and a legend such as `a == b == c` in
+  Plot and Spectrum. Unchecking any alias deselects that group on that axis.
+  Columns retain their names, units and saved data; grouping compares raw
+  values without unit conversion, and the selected representative supplies
+  the curve's unit, style and color
 - keep the visible X limits when changing selected Y signals on finite
   monotonic numeric X axes; refit each Y axis to the visible samples
 - rename columns

@@ -564,7 +564,8 @@ def redraw_spectrum():
                     resampled_names.append(name)
                 if sample_info["interpolated_missing"]:
                     filled_names.append(name)
-                Axes.plot(target, frequencies, amplitudes, label=name,
+                Axes.plot(target, frequencies, amplitudes,
+                          label=column_registry.alias_label(name),
                           linestyle=styles[name], color=colors[name],
                           alpha=0.9, linewidth=2)
                 names.append(name)
@@ -721,6 +722,7 @@ def reload_file_contents():
             column_registry.add("Row")
         except Exception:
             pass
+    column_registry.find_aliases(data_frame)
     if len(data_frame.columns):
         x_data = data_frame.iloc[:, 0]
     return
@@ -1092,14 +1094,21 @@ def refresh_layout_selector():
     try:
         assignments = {name: f"{index // 2 + 1} · {'L' if index % 2 == 0 else 'R'}"
                        for index, group in enumerate(plot_groups or [])
-                       for name in group}
+                       for representative in group
+                       for name in column_registry.aliases(representative)}
+        selected = {side: {alias for name in names
+                           for alias in column_registry.aliases(name)}
+                    for side, names in manual_selection.items()}
+        selected["automatic"] = {alias for name in automatic_selection
+                                 for alias in column_registry.aliases(name)}
         for name, item in layout_selector_rows.items():
             for side, button in (("left", item.y_button_left),
                                  ("right", item.y_button_right)):
                 Gtk.Widget.set_visible(button, not automatic_layout)
-                Gtk.CheckButton.set_active(button, name in manual_selection[side])
+                Gtk.CheckButton.set_active(button, name in selected[side])
             Gtk.Widget.set_visible(item.y_button_auto, automatic_layout)
-            Gtk.CheckButton.set_active(item.y_button_auto, name in automatic_selection)
+            Gtk.CheckButton.set_active(item.y_button_auto,
+                                       name in selected["automatic"])
             Gtk.Widget.set_visible(item.assignment_label, automatic_layout)
             Gtk.Label.set_text(item.assignment_label, assignments.get(name, "—"))
         if "mode" in layout_controls:
@@ -1118,7 +1127,8 @@ def refresh_layout_selector():
 def regroup_automatic_layout(*, preserve_x=True):
     """Assign selected signals using the current viewport, then redraw."""
     valid = set(data_frame.columns) | set(named_value_by_display_name)
-    automatic_selection[:] = [name for name in automatic_selection if name in valid]
+    automatic_selection[:] = column_registry.unique_selection(
+        name for name in automatic_selection if name in valid)
     if x_data is None or data_frame.empty:
         groups = []
     else:
@@ -1141,17 +1151,20 @@ def set_automatic_layout(enabled):
         return
     automatic_layout = enabled
     if enabled:
-        automatic_selection[:] = list(dict.fromkeys(
-            manual_selection["left"] + manual_selection["right"]))
+        automatic_selection[:] = column_registry.unique_selection(
+            manual_selection["left"] + manual_selection["right"])
         regroup_automatic_layout()
     else:
         # Restore prior sides for signals still selected (including both
         # sides), and put newly selected signals on the manual left axis.
         for names in manual_selection.values():
-            names[:] = [name for name in names if name in automatic_selection]
+            names[:] = [name for name in names
+                        if column_registry.selected_alias(
+                            name, automatic_selection) is not None]
         assigned = set(manual_selection["left"] + manual_selection["right"])
         manual_selection["left"].extend(name for name in automatic_selection
-                                         if name not in assigned)
+                                         if column_registry.selected_alias(
+                                             name, assigned) is None)
         set_plot_groups(None)
         refresh_layout_selector()
 
@@ -1204,31 +1217,11 @@ def reconfigure_plots_and_buttons(selection_scroll):
 
     names = [str(name) for name in data_frame.columns]
     names.extend(sorted(named_value_by_display_name))
-    automatic_selection[:] = [name for name in automatic_selection if name in names]
-    name_first = names[0]
+    automatic_selection[:] = column_registry.unique_selection(
+        name for name in automatic_selection if name in names)
     x_button_group = None
 
-    ns_first = str.split(name_first, ".")[0]
-    first_box = selector_parent_box(buttons_box, name_first, namespace_boxes)
-
-    if automatic_layout and name_first in colors and name_first in styles:
-        ns_colors[ns_first] = colors[name_first]
-    elif any(p.startswith("ref_") or p.startswith("reference") for p in str.split(name_first, ".")):
-        colors[name_first] = "black"
-        styles[name_first] = "dotted"
-    else:
-        ns_colors[ns_first] = next(colors_cycle)
-        colors[name_first] = ns_colors[ns_first]
-        styles[name_first] = "solid"
-
-    colors[name_first] = configured_plot_color(name_first, colors[name_first])
-    if automatic_layout:
-        for side in manual_selection:
-            if name_first in previous_selection[side]:
-                set_manual_selection(name_first, side, True)
-    add_buttons(name_first, first_box)
-
-    for name in names[1:]:
+    for name in names:
         ns = str.split(name, ".")[0]
         is_ref = any(p.startswith("ref_") or p.startswith("reference") for p in str.split(name, "."))
 
@@ -1249,24 +1242,25 @@ def reconfigure_plots_and_buttons(selection_scroll):
             for side in manual_selection:
                 if name in previous_selection[side]:
                     set_manual_selection(name, side, True)
-            if name in pre_plots and name not in automatic_selection:
+            if (name in pre_plots and column_registry.selected_alias(
+                    name, automatic_selection) is None):
                 automatic_selection.append(name)
         elif name in pre_plots:
             if not is_ref:
                 styles[name] = "solid"
-            set_manual_selection(name, "left", True)
-            add_plot(name, axes_left)
+            if set_manual_selection(name, "left", True):
+                add_plot(name, axes_left)
         elif len(pre_plots) == 0:
             if name in previous_selection["left"]:
                 if not is_ref:
                     styles[name] = "solid"
-                set_manual_selection(name, "left", True)
-                add_plot(name, axes_left)
+                if set_manual_selection(name, "left", True):
+                    add_plot(name, axes_left)
             if name in previous_selection["right"]:
                 if not is_ref:
                     styles[name] = "dashed"
-                set_manual_selection(name, "right", True)
-                add_plot(name, axes_right)
+                if set_manual_selection(name, "right", True):
+                    add_plot(name, axes_right)
 
         parent_box = selector_parent_box(buttons_box, name, namespace_boxes)
         add_buttons(name, parent_box)
@@ -1276,6 +1270,7 @@ def reconfigure_plots_and_buttons(selection_scroll):
         regroup_automatic_layout(preserve_x=False)
     else:
         Axes.set_xlabel(axes_left, x_data.name, fontsize=FONTSIZE)
+        refresh_layout_selector()
     configure_y_axis_labels_and_ticks()
     put_legends()
 
@@ -1290,14 +1285,15 @@ def reconfigure_plots_and_buttons(selection_scroll):
 def set_manual_selection(name, side, active):
     """Update selection without creating or removing any plot artists."""
     names = manual_selection[side]
+    selected = column_registry.selected_alias(name, names)
     if active:
-        if name in names:
+        if selected is not None:
             return False
         names.append(name)
     else:
-        if name not in names:
+        if selected is None:
             return False
-        names.remove(name)
+        names.remove(selected)
     return True
 
 
@@ -1485,9 +1481,12 @@ def add_buttons(name, buttons_box):
         Gtk.Button.set_margin_start(button, 2)
 
     x_button = Gtk.CheckButton(group=x_button_group)
-    y_button_left = Gtk.CheckButton(active=name in manual_selection["left"])
-    y_button_right = Gtk.CheckButton(active=name in manual_selection["right"])
-    y_button_auto = Gtk.CheckButton(label="Y", active=name in automatic_selection)
+    y_button_left = Gtk.CheckButton(active=column_registry.selected_alias(
+        name, manual_selection["left"]) is not None)
+    y_button_right = Gtk.CheckButton(active=column_registry.selected_alias(
+        name, manual_selection["right"]) is not None)
+    y_button_auto = Gtk.CheckButton(label="Y", active=column_registry.selected_alias(
+        name, automatic_selection) is not None)
     assignment_label = Gtk.Label(label="—")
     named_value = named_value_by_display_name.get(name)
     info = column_registry.get(name)
@@ -1794,19 +1793,33 @@ def on_item_label_notify_editing(editable_label, editing):
         Gtk.Label.set_text(item.unit_label, display_unit(new_info.unit))
     Gtk.Widget.set_tooltip_text(editable_label,
                                 f"Expression name: {new_name}")
-    if automatic_layout and new_name in automatic_selection:
+    if automatic_layout and column_registry.selected_alias(
+            new_name, automatic_selection) is not None:
         regroup_automatic_layout()
     else:
+        refresh_layout_selector()
         redraw_plots()
     return
+
+
+def plot_style_names(name):
+    if len(column_registry.aliases(name)) == 1:
+        return [name]
+    selections = ((automatic_selection,) if automatic_layout
+                  else manual_selection.values())
+    representatives = [column_registry.selected_alias(name, names)
+                       for names in selections]
+    return (list(dict.fromkeys(rep for rep in representatives
+                               if rep is not None)) or [name])
 
 
 def on_style_button_click(style_button):
     name = get_button_name(style_button)
 
-    styles[name] = next(styles_cycle)
-
-    reset_plot(name)
+    style = next(styles_cycle)
+    for name in plot_style_names(name):
+        styles[name] = style
+        reset_plot(name)
     return
 
 
@@ -1814,12 +1827,13 @@ def on_color_button_click(color_button):
     item = Gtk.Button.get_parent(color_button)
     name = item.name
 
-    colors[name] = next(colors_cycle)
-    info = column_registry.get(name)
-    if info is not None:
-        info.color = colors[name]
-
-    reset_plot(name)
+    color = next(colors_cycle)
+    for name in plot_style_names(name):
+        colors[name] = color
+        info = column_registry.get(name)
+        if info is not None:
+            info.color = color
+        reset_plot(name)
     return
 
 
@@ -1833,6 +1847,10 @@ def on_delete_button_click(delete_button):
         return
 
     if name != x_data.name:
+        aliases = tuple(alias for alias in column_registry.aliases(name)
+                        if alias != name)
+        was_selected = column_registry.selected_alias(
+            name, automatic_selection) is not None
         DataFrame.drop(data_frame, name, axis=1, inplace=True)
 
         del colors[name]
@@ -1841,15 +1859,23 @@ def on_delete_button_click(delete_button):
 
         layout_selector_rows.pop(name, None)
         if automatic_layout:
-            for side in manual_selection:
-                set_manual_selection(name, side, False)
-            if name in automatic_selection:
-                automatic_selection.remove(name)
+            for names in (*manual_selection.values(), automatic_selection):
+                if name in names:
+                    index = names.index(name)
+                    names[index:index + 1] = aliases[:1]
+            if was_selected:
                 regroup_automatic_layout()
+            else:
+                refresh_layout_selector()
         else:
             for side, axes in (("left", axes_left), ("right", axes_right)):
-                set_manual_selection(name, side, False)
-                remove_plot(name, axes)
+                if name in manual_selection[side]:
+                    set_manual_selection(name, side, False)
+                    remove_plot(name, axes)
+                    if aliases:
+                        set_manual_selection(aliases[0], side, True)
+                        add_plot(aliases[0], axes)
+            refresh_layout_selector()
             redraw_plots(autoscale_y=True)
 
         parent_box = Gtk.Widget.get_parent(item)
@@ -1907,10 +1933,11 @@ def on_y_button_toggled(y_button):
         if not automatic_layout:
             return
         active = Gtk.CheckButton.get_active(y_button)
-        if active and name not in automatic_selection:
+        selected = column_registry.selected_alias(name, automatic_selection)
+        if active and selected is None:
             automatic_selection.append(name)
-        elif not active and name in automatic_selection:
-            automatic_selection.remove(name)
+        elif not active and selected is not None:
+            automatic_selection.remove(selected)
         else:
             return
         regroup_automatic_layout()
@@ -1923,6 +1950,7 @@ def on_y_button_toggled(y_button):
 
     x_limits = selection_x_limits()
 
+    selected = column_registry.selected_alias(name, manual_selection[side])
     if not set_manual_selection(name, side, active):
         return
 
@@ -1936,8 +1964,9 @@ def on_y_button_toggled(y_button):
                 styles[name] = "dashed"
         add_plot(name, axes)
     else:
-        remove_plot(name, axes)
+        remove_plot(selected, axes)
 
+    refresh_layout_selector()
     redraw_plots(full=x_limits is None, autoscale_y=x_limits is not None,
                  x_limits=x_limits)
     return
@@ -2057,6 +2086,7 @@ def on_entry_activate(entry):
     viewport = Gtk.ScrolledWindow.get_child(entry.selection_scroll)
     buttons_box = Gtk.Viewport.get_child(viewport)
 
+    column_registry.find_aliases(data_frame)
     name = data_frame.columns[-1]
     ns = str.split(name, ".")[0]
 
@@ -2082,13 +2112,15 @@ def on_entry_activate(entry):
 
     parent_box = selector_parent_box(buttons_box, name)
     if automatic_layout:
-        automatic_selection.append(name)
+        if column_registry.selected_alias(name, automatic_selection) is None:
+            automatic_selection.append(name)
         add_buttons(name, parent_box)
         regroup_automatic_layout()
     else:
-        set_manual_selection(name, "right", True)
+        if set_manual_selection(name, "right", True):
+            add_plot(name, axes_right)
         add_buttons(name, parent_box)
-        add_plot(name, axes_right)
+        refresh_layout_selector()
         redraw_plots(autoscale_y=True)
     return
 
@@ -2131,7 +2163,8 @@ def put_legends():
     for axes, side, names in plot_axis_assignments():
         plotted = list(Axes.get_lines(axes))
         if plotted:
-            labels = [Line2D.get_label(line) for line in plotted]
+            labels = [column_registry.alias_label(Line2D.get_label(line))
+                      for line in plotted]
             left = side == "left"
             Axes.legend(axes, plotted, labels, fontsize=fontsize,
                         loc="upper left" if left else "upper right",
