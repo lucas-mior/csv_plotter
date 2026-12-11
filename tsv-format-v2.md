@@ -2,13 +2,13 @@
 
 Status: version 2 result-format contract. Cystemas readers and writers, the
 browser preview and csv_plotter support the documentation fields described
-here. Final shared-fixture and end-to-end validation remains pending.
+here. Shared version-2 fixtures are included in both repositories.
 
 This is a normative extension of [version 1](tsv-format.md). All version-1
 rules apply unless explicitly replaced here, including its numerical syntax,
 run keys, checkpoint semantics, HDF5 mappings and legacy table behavior.
 The version-1 contract and its fixtures remain unchanged. Both repositories
-must carry byte-identical copies of both specifications and, when added,
+must carry byte-identical copies of both specifications and
 the shared version-2 fixtures.
 
 ## Documentation fields
@@ -386,8 +386,8 @@ recognized version-2 signature with the old header: the new reader must
 reject it as malformed (`-EBADMSG`), not as unsupported (`-ENOTSUP`). Add a
 separate unsupported future-version case for the new reader.
 
-Add shared fixtures under `tests/fixtures/tsv_v2/` during the reader/writer
-and validation stages. Both repositories must use identical fixture bytes
+Shared fixtures are under `tests/fixtures/tsv_v2/`. Both repositories must
+use identical fixture bytes
 and compare normalized values, not TSV/HDF5 file bytes. Include at least:
 
 - Metadata-only and combined files with Portuguese descriptions, literal
@@ -417,5 +417,6 @@ index, name, unit, color, samples and documentation (including unit_tex).
 Treat empty optional strings and absent vectors as equivalent; compare nonempty decoded strings
 exactly. Preserve the existing numerical comparison rules, including NaN
 and signed zero. Validate actual simulation and fit exports in addition to
-synthetic fixtures. The fixtures and executable tests are not part of this
-specification-only stage.
+synthetic fixtures. The C I/O suite and the csv_plotter metadata suite
+exercise these shared fixtures; the opt-in cross-project integration test
+exercises actual C simulation and fitting exports.

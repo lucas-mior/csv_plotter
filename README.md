@@ -180,7 +180,8 @@ signals. The standalone grouping module is `csv_plotter_layout.py`.
 
 The [version-1 TSV format specification](tsv-format.md) defines optional
 scalar metadata and combined result files. The shared reference fixtures
-are in `tests/fixtures/tsv_v1/`. The reader recognizes the exact first-line
+are in `tests/fixtures/tsv_v1/` and `tests/fixtures/tsv_v2/`, with identical
+fixture bytes in Cystemas. The reader recognizes the exact first-line
 `# cystemas-tsv:1` and `# cystemas-tsv:2` signatures (with optional UTF-8 BOM)
 and validates the version-specific metadata header and the
 optional time-series section. Ordinary unmarked TSV and
@@ -211,6 +212,10 @@ matching, axis grouping and selector identities remain unchanged. `tex_hidden` o
 visibility and does not hide plots. Saving an edited result preserves the
 new fields, remaps column documentation after removal or reordering, and
 clears `unit_tex` when a column's unit is edited. No external LaTeX process is invoked for these labels.
+The shared v2 tests compare normalized TSV/HDF5 metadata and table contents,
+including missing fields, physical column indices and alias groups. The
+opt-in Cystemas integration test checks actual simulation and fit exports;
+metadata-only exports intentionally omit time-series column rows.
 The visible-range CSV export remains a numerical-table export.
 
 `csv_plotter_metadata.py` normalizes HDF5 scalar result metadata into the

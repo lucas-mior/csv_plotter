@@ -1,0 +1,57 @@
+{
+  "format_version": 2,
+  "tsv_valid": {
+    "combined.tsv": "combined",
+    "metadata.tsv": "metadata_only",
+    "fit.tsv": "combined"
+  },
+  "pairs": [
+    [
+      "combined.tsv",
+      "combined.h5"
+    ],
+    [
+      "metadata.tsv",
+      "metadata.h5"
+    ],
+    [
+      "metadata.tsv",
+      "alias.h5"
+    ],
+    [
+      "fit.tsv",
+      "fit.h5"
+    ]
+  ],
+  "tsv_invalid": [
+    "bad_column_numeric.tsv",
+    "bad_column_only.tsv",
+    "bad_empty_unit.tsv",
+    "bad_escape.tsv",
+    "bad_flag.tsv",
+    "bad_header.tsv",
+    "bad_index.tsv",
+    "bad_name.tsv",
+    "bad_symbol_numeric.tsv",
+    "bad_unit.tsv",
+    "bad_version.tsv"
+  ],
+  "hdf5_invalid": [
+    "bad_alias.h5",
+    "bad_embedded_nul.h5",
+    "bad_flag_missing.h5",
+    "bad_flag_out_of_range.h5",
+    "bad_flag_without_tex.h5",
+    "bad_invalid_utf8.h5",
+    "bad_no_unit.h5",
+    "bad_orphan.h5",
+    "bad_orphan_column.h5",
+    "bad_symbol_dup.h5",
+    "bad_symbol_values.h5",
+    "bad_wrong_flag_float.h5",
+    "bad_wrong_flag_unsigned.h5",
+    "bad_wrong_length.h5",
+    "bad_wrong_rank.h5",
+    "bad_wrong_string_type.h5"
+  ]
+}

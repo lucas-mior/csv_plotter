@@ -78,6 +78,17 @@ class ExtendedTsvTests(unittest.TestCase):
                     if name in REFERENCE:
                         self.assert_metadata_equal(rows, REFERENCE[name])
 
+        v2 = FIXTURES.parent / "tsv_v2"
+        manifest = json.loads((v2 / "manifest.json").read_text())
+        for name, expected in manifest["tsv_valid"].items():
+            with self.subTest(name=name), (v2 / name).open("rb") as stream:
+                variant, _, _ = scan_tsv_sections(stream)
+                self.assertEqual(variant, expected)
+        for name in manifest["tsv_invalid"]:
+            with self.subTest(name=name), (v2 / name).open("rb") as stream:
+                with self.assertRaises(TsvFormatError):
+                    scan_tsv_sections(stream)
+
     def test_all_valid_extended_fixtures_roundtrip(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "saved.tsv"
@@ -93,6 +104,18 @@ class ExtendedTsvTests(unittest.TestCase):
                     self.assertNotIn(b"\r", raw)
                     new_variant, new_rows, new_frame, new_registry = read_result_tsv(path)
                     self.assertEqual(variant, new_variant)
+                    self.assert_metadata_equal(new_rows, rows)
+                    self.assert_tables_equal((frame, registry), (new_frame, new_registry))
+
+            v2 = FIXTURES.parent / "tsv_v2"
+            manifest = json.loads((v2 / "manifest.json").read_text())
+            for name in manifest["tsv_valid"]:
+                with self.subTest(name=name):
+                    variant, rows, frame, registry = read_result_tsv(v2 / name)
+                    write_result_tsv(path, variant, rows, frame, registry)
+                    new_variant, new_rows, new_frame, new_registry = read_result_tsv(path)
+                    self.assertEqual(new_variant, variant)
+                    self.assertEqual(new_registry.tsv_version, 2)
                     self.assert_metadata_equal(new_rows, rows)
                     self.assert_tables_equal((frame, registry), (new_frame, new_registry))
 
@@ -112,6 +135,17 @@ class ExtendedTsvTests(unittest.TestCase):
                                          read_tsv(FIXTURES / pair["timeseries_only"]))
                 self.assertEqual(tsv["named_value_by_display_name"],
                                  hdf5["named_value_by_display_name"])
+
+        v2 = FIXTURES.parent / "tsv_v2"
+        manifest = json.loads((v2 / "manifest.json").read_text())
+        for tsv_name, h5_name in manifest["pairs"]:
+            with self.subTest(tsv=tsv_name, hdf5=h5_name):
+                variant, rows, frame, registry = read_result_tsv(v2 / tsv_name)
+                hdf5 = test_hdf5_colors.ColorsHdf5Tests().state_for(v2 / h5_name)
+                hdf5["reload_file_contents"]()
+                self.assert_metadata_equal(hdf5["metadata_rows"], rows)
+                self.assert_tables_equal((frame, registry),
+                                         (hdf5["data_frame"], hdf5["column_registry"]))
 
     def test_scalar_plot_from_combined_tsv_without_synthetic_column(self):
         state = test_hdf5_colors.ColorsHdf5Tests().state_for(FIXTURES / "simulation_complete.tsv")

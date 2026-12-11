@@ -120,6 +120,13 @@ class ResultMetadataTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Conflicting"):
                 read_hdf5_metadata(h)
 
+        v2 = FIXTURES.parent / "tsv_v2"
+        manifest = json.loads((v2 / "manifest.json").read_text())
+        for name in manifest["hdf5_invalid"]:
+            with self.subTest(name=name), h5py.File(v2 / name, "r") as handle:
+                with self.assertRaises(ValueError):
+                    read_hdf5_metadata(handle)
+
     def test_all_hdf5_reference_pairs_match_normalized_metadata(self):
         manifest = json.loads((FIXTURES / "manifest.json").read_text())
         expected = json.loads((FIXTURES / "expected_metadata.json").read_text())

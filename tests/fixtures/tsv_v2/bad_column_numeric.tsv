@@ -1,0 +1,8 @@
+# cystemas-tsv:2
+# metadata
+kind	name	value	unit	default_value	initial_value	original_initial_value	lower_bound	upper_bound	optimized	description	tex	tex_hidden	unit_tex
+column	1	qf	kg/s	1						Vazão\tmedida	q_{\\mathrm{f}}	0	kg/s
+# timeseries
+time [s]	qf [kg/s]{color="#112233"}	elapsed [ms]	qf [t/h]	temperature [degC]
+0	1	0	3.6	20
+1	2	1000	7.2	21

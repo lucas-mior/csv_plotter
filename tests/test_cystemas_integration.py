@@ -45,8 +45,14 @@ class CystemasIntegrationTests(unittest.TestCase):
                     meta_variant, meta_rows, meta_frame, meta_registry = read_result_tsv(
                         root / f"{name}_metadata.tsv")
                     self.assertEqual(meta_variant, "metadata_only")
-                    checks.assert_metadata_equal(meta_rows, rows)
+                    checks.assert_metadata_equal(meta_rows, [row for row in rows
+                                                              if row["kind"] != "column"])
                     self.assertTrue(meta_frame.empty)
+                    self.assertEqual(next(row for row in meta_rows
+                                          if row["kind"] == "parameter"
+                                          and row["name"] == "gain")["tex"], "K")
+                    self.assertTrue(any(row["kind"] == "column" and row["tex"]
+                                        for row in rows))
                     _, _, time_frame, time_registry = read_result_tsv(root / f"{name}_timeseries.tsv")
                     checks.assert_tables_equal((frame, registry), (time_frame, time_registry))
                     for converted_path in (root / f"{name}_converted.h5",
