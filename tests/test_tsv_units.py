@@ -38,6 +38,25 @@ class TsvUnitTests(unittest.TestCase):
         registry.remove("a")
         self.assertEqual(registry.alias_label("renamed"), "renamed")
 
+    def test_optional_mathematical_plot_labels(self):
+        registry = ColumnRegistry.from_columns(["qf"], ["kg/s"])
+        info = registry.get("qf")
+        info.tex = r"q_{\mathrm{f}}"
+        info.unit_tex = "kg/s"
+        info.tex_hidden = 1
+        self.assertEqual(registry.plot_label("qf", {}), "qf")
+        registry.math_labels = True
+        self.assertEqual(registry.plot_label("qf", {}),
+                         r"$q_{\mathrm{f}}$ [$\mathrm{kg/s}$]")
+        self.assertEqual(registry.plot_label("parameters.gain", {
+            "parameters.gain": {"tex": "K", "unit": "m^3", "unit_tex": "m^{3}"}}),
+            r"$K$ [$\mathrm{m^{3}}$]")
+        info.tex = r"\unsupportedCommand"
+        self.assertEqual(registry.plot_label("qf", {}), r"qf [$\mathrm{kg/s}$]")
+        info.unit_tex = r"\unsupportedCommand"
+        self.assertEqual(registry.plot_label("qf", {}), "qf")
+        self.assertEqual(registry.names(), ["qf"])
+
     def test_split_cystemas_headers(self):
         examples = {
             "time[s]": ("time", "s"),

@@ -3,6 +3,7 @@
 import ast
 import json
 import math
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -37,6 +38,88 @@ def write_group(handle, prefix, names, values, units=None, **optional):
 
 
 class ResultMetadataTests(unittest.TestCase):
+    def test_documentation_vectors_and_edited_table_roundtrip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "documented.h5"
+            with h5py.File(path, "w") as h:
+                h["data"] = [[0., 1., 1000.], [1., 2., 2000.]]
+                for name, values in (("names", [b"time", b"qf", b"qf"]),
+                                     ("units", [b"s", b"kg/s", b"g/s"])):
+                    dtype = h5py.h5t.C_S1.copy()
+                    dtype.set_size(8)
+                    dtype.set_cset(h5py.h5t.CSET_UTF8)
+                    dtype.set_strpad(h5py.h5t.STR_NULLTERM)
+                    space = h5py.h5s.create_simple((3,))
+                    dataset = h5py.h5d.create(h.id, name.encode(), dtype, space)
+                    dataset.write(h5py.h5s.ALL, h5py.h5s.ALL,
+                                  np.asarray(values, dtype="S8"), mtype=dtype)
+                dtype = h5py.string_dtype("utf-8")
+                h.create_dataset("descriptions", data=["", "Vazão mássica", "Outra vazão"], dtype=dtype)
+                h.create_dataset("tex", data=["", r"q_{\mathrm{f}}", ""], dtype=dtype)
+                h["tex_hidden"] = np.array([-1, 1, -1], dtype=np.int32)
+                h.create_dataset("units_tex", data=["s", "kg/s", ""], dtype=dtype)
+                write_group(h, "param", ["gain"], [2.], ["m^3"], tex=[b"K"],
+                            tex_hidden=[0], units_tex=[b"m^{3}"])
+                h["symbol_names"] = [b"Vwd"]
+                h["symbol_units"] = [b"m^3"]
+                h.create_dataset("symbol_descriptions", data=["Volume de água"], dtype=dtype)
+            state = test_hdf5_colors.ColorsHdf5Tests().state_for(path)
+            state["reload_file_contents"]()
+            self.assertEqual(set(state["named_value_by_display_name"]), {"parameters.gain"})
+            names = list(state["data_frame"].columns)
+            registry = state["column_registry"]
+            self.assertEqual(registry.get(names[1]).tex, r"q_{\mathrm{f}}")
+            self.assertIsNone(registry.get(names[2]).unit_tex)
+            # A same-shape rename must also work with the C writer's
+            # fixed-width UTF-8, NUL-terminated HDF5 datatype.
+            info = registry.rename(names[2], "other")
+            state["data_frame"] = state["data_frame"].rename(columns={names[2]: info.internal_name})
+            state["on_save_button_clicked"](None)
+            with h5py.File(path.with_name("documented_new.h5"), "r") as h:
+                self.assertEqual(h["names"][2], b"other")
+                self.assertEqual(h["descriptions"][2].decode("utf-8"), "Outra vazão")
+            names[2] = info.internal_name
+            state["data_frame"] = state["data_frame"][[names[2], names[1]]]
+            registry.remove(names[0])
+            state["on_save_button_clicked"](None)
+            with h5py.File(path.with_name("documented_new.h5"), "r") as h:
+                rows = rows_by_key(read_hdf5_metadata(h))
+                self.assertEqual(rows[("column", "0")]["description"], "Outra vazão")
+                self.assertEqual(rows[("column", "1")]["tex_hidden"], 1)
+                self.assertEqual(rows[("column", "1")]["tex"], r"q_{\mathrm{f}}")
+                self.assertEqual(rows[("parameter", "gain")]["unit_tex"], "m^{3}")
+                self.assertEqual(rows[("symbol", "Vwd")]["description"], "Volume de água")
+                self.assertIsNone(rows[("symbol", "Vwd")]["value"])
+                self.assertNotIn("symbol_values", h)
+                self.assertEqual(h5py.check_string_dtype(h["descriptions"].dtype).encoding,
+                                 "utf-8")
+
+    def test_malformed_documentation_and_aliases(self):
+        for extra in ({"param_tex": [b"x"]},
+                      {"param_tex": [b"x"], "param_tex_hidden": [2]},
+                      {"param_tex": [b"x"], "param_tex_hidden": [0.]},
+                      {"param_tex": [b""], "param_tex_hidden": [0]},
+                      {"param_units_tex": [b"m"]},
+                      {"param_descriptions": [b"x", b"y"]},
+                      {"param_descriptions": [b"bad\x00text"]},
+                      {"param_descriptions": [b"\xff"]},
+                      {"param_descriptions": [[b"x"]]},
+                      {"symbol_tex": [b"x"]},
+                      {"tex_hidden": [-1]}):
+            with self.subTest(extra=extra), h5py.File("malformed", "w", driver="core", backing_store=False) as h:
+                write_group(h, "param", ["a"], [1.])
+                for key, value in extra.items():
+                    h[key] = np.asarray(value)
+                with self.assertRaises(ValueError):
+                    read_hdf5_metadata(h)
+        with h5py.File("aliases", "w", driver="core", backing_store=False) as h:
+            write_group(h, "param", ["a"], [1.], ["m"], descriptions=[b""])
+            write_group(h, "parameter", ["a"], [1.], ["m"])
+            self.assertIsNone(read_hdf5_metadata(h)[0]["description"])
+            h["parameter_descriptions"] = [b"different"]
+            with self.assertRaisesRegex(ValueError, "Conflicting"):
+                read_hdf5_metadata(h)
+
     def test_all_hdf5_reference_pairs_match_normalized_metadata(self):
         manifest = json.loads((FIXTURES / "manifest.json").read_text())
         expected = json.loads((FIXTURES / "expected_metadata.json").read_text())

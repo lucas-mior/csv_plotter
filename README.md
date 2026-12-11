@@ -181,8 +181,9 @@ signals. The standalone grouping module is `csv_plotter_layout.py`.
 The [version-1 TSV format specification](tsv-format.md) defines optional
 scalar metadata and combined result files. The shared reference fixtures
 are in `tests/fixtures/tsv_v1/`. The reader recognizes the exact first-line
-`# cystemas-tsv:1` signature (with optional UTF-8 BOM) and validates the
-metadata and optional time-series sections. Ordinary unmarked TSV and
+`# cystemas-tsv:1` and `# cystemas-tsv:2` signatures (with optional UTF-8 BOM)
+and validates the version-specific metadata header and the
+optional time-series section. Ordinary unmarked TSV and
 legacy decisions tables continue to use the conventional reader. Invalid
 extended files report the physical line number without falling back to TSV.
 
@@ -193,11 +194,24 @@ Spectrum pages disabled; Save and Reload remain available. No synthetic
 row or time axis is created. A combined file with only a time-series header
 retains that header but has no samples to plot.
 
-Saving an edited TSV creates a new TSV of the same variant (ordinary,
+Saving an edited TSV creates a new TSV of the same version and variant (ordinary,
 combined or metadata-only). Decoded metadata, including unknown kinds and
 missing fields, is retained independently of edits to trajectory columns.
 HDF5 saving retains the existing metadata and does not create trajectory
 datasets for metadata-only files.
+
+The [version-2 extension](tsv-format-v2.md) adds `description`, `tex`,
+`tex_hidden` and `unit_tex` metadata to scalar groups, physical time-series
+columns and documentation-only symbols in TSV and HDF5. The Metadata tab
+shows these fields; documentation-only symbols never become numerical
+selectors. The optional **Math labels** control uses the stored symbol and formatted
+unit in Plot and Spectrum legends via Matplotlib MathText. Unsupported or
+missing expressions fall back to the ordinary names and units. Unit
+matching, axis grouping and selector identities remain unchanged. `tex_hidden` only controls glossary
+visibility and does not hide plots. Saving an edited result preserves the
+new fields, remaps column documentation after removal or reordering, and
+clears `unit_tex` when a column's unit is edited. No external LaTeX process is invoked for these labels.
+The visible-range CSV export remains a numerical-table export.
 
 `csv_plotter_metadata.py` normalizes HDF5 scalar result metadata into the
 same ten fields specified for TSV. It recognizes both canonical Cystemas

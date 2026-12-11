@@ -3,7 +3,7 @@
 import csv
 import hashlib
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import unicodedata
 
@@ -19,6 +19,10 @@ class ColumnInfo:
     internal_name: str
     unit: str = ""
     color: str = ""
+    description: str = None
+    tex: str = None
+    tex_hidden: int = None
+    unit_tex: str = None
 
     @property
     def display_label(self):
@@ -187,6 +191,8 @@ class ColumnRegistry:
     def __init__(self, entries=()):
         self._entries = {entry.internal_name: entry for entry in entries}
         self._aliases = {}
+        self.tsv_version = 1
+        self.math_labels = False
         if len(self._entries) != len(entries):
             raise ValueError("Duplicate internal column names")
 
@@ -251,6 +257,45 @@ class ColumnRegistry:
 
     def alias_label(self, name):
         return " == ".join(self.aliases(name))
+
+    def plot_label(self, name, scalar_metadata):
+        """Render optional mathematical legends without changing selector names."""
+        if not self.math_labels:
+            return self.alias_label(name)
+
+        from matplotlib.mathtext import MathTextParser
+
+        parser = MathTextParser("path")
+
+        def math_label(expression):
+            if not expression or len(expression) > 4096 or "$" in expression or any(
+                    char in expression for char in "\n\r\t"):
+                return None
+            label = f"${expression}$"
+            try:
+                parser.parse(label)
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                return None
+            return label
+
+        labels = []
+        for alias in self.aliases(name):
+            info = self.get(alias)
+            metadata = (vars(info) if info is not None else
+                        scalar_metadata.get(alias, {}))
+            symbol = math_label(metadata.get("tex"))
+            unit_tex = metadata.get("unit_tex")
+            unit = math_label(r"\mathrm{" + unit_tex + "}") if unit_tex else None
+            if symbol is None and unit is None:
+                labels.append(alias.replace("$", r"\$"))
+                continue
+            label = symbol or alias.replace("$", r"\$")
+            if unit is None and metadata.get("unit"):
+                unit = metadata["unit"].replace("$", r"\$")
+            if unit:
+                label += f" [{unit}]"
+            labels.append(label)
+        return " == ".join(labels)
 
     def selected_alias(self, name, selection):
         key = self.aliases(name)[0]
@@ -325,7 +370,8 @@ class ColumnRegistry:
             raise ValueError(f"Column name {new_source_name!r} is reserved for scalar metadata")
         if new_name != old_name and new_name in reserved_names:
             raise ValueError(f"Column name {new_name!r} is reserved for scalar metadata")
-        info = ColumnInfo(new_source_name, new_name, unit, info.color)
+        info = replace(info, source_name=new_source_name, internal_name=new_name,
+                       unit=unit, unit_tex=info.unit_tex if unit == info.unit else None)
         del self._entries[old_name]
         self._entries[new_name] = info
         if old_name in self._aliases:
@@ -366,10 +412,15 @@ class ColumnRegistry:
         return None
 
 
-def read_delimited(filename, delimiter):
+def read_delimited(filename, delimiter, *, literal_header=False):
     """Preserve duplicate raw headers before Pandas can mangle their names."""
     def read_header(stream):
         try:
+            if literal_header:
+                line = stream.readline()
+                if not line:
+                    raise StopIteration
+                return line.rstrip("\r\n").split(delimiter)
             return next(csv.reader(stream, delimiter=delimiter))
         except StopIteration as exception:
             raise ValueError("File has no header") from exception
@@ -389,7 +440,8 @@ def read_delimited(filename, delimiter):
     registry = ColumnRegistry.from_columns(
         [name for name, _, _ in parsed], [unit for _, unit, _ in parsed],
         [color for _, _, color in parsed])
-    frame = pd.read_csv(filename, sep=delimiter, skipinitialspace=True)
+    options = {"quoting": csv.QUOTE_NONE} if literal_header else {}
+    frame = pd.read_csv(filename, sep=delimiter, skipinitialspace=True, **options)
     if len(frame.columns) != len(header):
         raise ValueError("Header does not match the number of data columns")
     frame.columns = registry.names()

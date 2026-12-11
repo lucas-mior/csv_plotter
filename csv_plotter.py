@@ -23,7 +23,8 @@ from csv_plotter_layout import (
 )
 from csv_plotter_metadata import (
     metadata_views, normalize_metadata_rows, read_hdf5_metadata, read_hdf5_strings,
-    read_result_tsv, write_result_tsv, TSV_RUN_KEY_ORDER, SCALAR_NAMESPACES
+    read_result_tsv, write_result_tsv, TSV_RUN_KEY_ORDER, SCALAR_NAMESPACES,
+    DOCUMENTATION_FIELDS, apply_column_documentation, column_metadata_rows
 )
 from csv_plotter_units import (
     ColumnRegistry, read_csv, read_tsv, split_tsv_header, write_csv,
@@ -244,6 +245,8 @@ def on_have_filename_ready(dialog, async_result, data):
     save_button = Gtk.Button.new_from_icon_name("document-save")
     save_range_button = Gtk.Button(label="Save visible X range")
     title_button = Gtk.CheckButton(active=False, label="Show title")
+    math_button = Gtk.CheckButton(active=column_registry.math_labels,
+                                 label="Math labels")
 
     Gtk.Button.set_tooltip_text(reload_button, "Reload file contents")
     Gtk.Button.set_tooltip_text(save_button, "Save file changes on new file")
@@ -257,6 +260,7 @@ def on_have_filename_ready(dialog, async_result, data):
     Gtk.Button.connect(save_range_button, "clicked",
                        on_save_range_button_clicked)
     Gtk.CheckButton.connect(title_button, "toggled", on_title_button_clicked)
+    Gtk.CheckButton.connect(math_button, "toggled", on_math_labels_toggled)
 
     reload_button.selection_scroll = selection_scroll
     reload_button.metadata_scroll = metadata_scroll
@@ -267,6 +271,7 @@ def on_have_filename_ready(dialog, async_result, data):
     Gtk.Box.append(toolbar_box, custom_left_label_entry)
     Gtk.Box.append(toolbar_box, custom_right_label_entry)
     Gtk.Box.append(toolbar_box, title_button)
+    Gtk.Box.append(toolbar_box, math_button)
 
     Gtk.Box.append(plot_box, toolbar_box)
     Gtk.Box.append(plot_box, canvas)
@@ -565,7 +570,7 @@ def redraw_spectrum():
                 if sample_info["interpolated_missing"]:
                     filled_names.append(name)
                 Axes.plot(target, frequencies, amplitudes,
-                          label=column_registry.alias_label(name),
+                          label=column_registry.plot_label(name, named_value_by_display_name),
                           linestyle=styles[name], color=colors[name],
                           alpha=0.9, linewidth=2)
                 names.append(name)
@@ -579,9 +584,12 @@ def redraw_spectrum():
                          labelleft=show_left, right=show_right,
                          labelright=show_right)
         if names:
-            Axes.legend(axes, fontsize=max(8, fontsize // 2),
-                        loc="upper left" if side == "left"
-                        else "upper right")
+            legend = Axes.legend(axes, fontsize=max(8, fontsize // 2),
+                                 loc="upper left" if side == "left"
+                                 else "upper right")
+            if column_registry.math_labels:
+                for text in legend.get_texts():
+                    text.set_usetex(False)
 
     if problems:
         message = " | ".join(problems[:3])
@@ -628,7 +636,7 @@ def fixed_hdf5_strings(strings):
         value = string.encode("utf-8")[:width - 1]
         values.append(value)
 
-    return np.array(values, dtype=f"S{width}")
+    return np.array(values, dtype=h5py.string_dtype("utf-8", width))
 
 
 def configure_metadata(rows, column_names=()):
@@ -647,6 +655,7 @@ def reload_file_contents():
     global data_frame, x_data, file_type, column_registry
     global tsv_variant, has_timeseries
 
+    math_labels = getattr(globals().get("column_registry"), "math_labels", False)
     data_frame = None
     x_data = None
     file_type = None
@@ -673,7 +682,7 @@ def reload_file_contents():
                 if not has_timeseries:
                     if any(key in hdf5_file for key in ("names", "units", "colors")):
                         raise ValueError("HDF5 file has incomplete time-series datasets")
-                    if not rows and len(hdf5_file):
+                    if not rows and len(hdf5_file) and "symbol_names" not in hdf5_file:
                         raise ValueError("HDF5 file has neither data nor recognized metadata")
                     data_frame = pd.DataFrame()
                 else:
@@ -694,6 +703,7 @@ def reload_file_contents():
                         column_colors = [""]*ncolumns
                     column_registry = ColumnRegistry.from_columns(
                         names, units, column_colors)
+                    apply_column_documentation(rows, column_registry)
                     data_frame = pd.DataFrame(data, columns=column_registry.names())
             configure_metadata(rows, data_frame.columns)
             file_type = "hdf5"
@@ -713,6 +723,7 @@ def reload_file_contents():
         print(f"Error reading {filename}", file=sys.stderr)
         sys.exit(1)
 
+    column_registry.math_labels = math_labels
     if not has_timeseries:
         return
     if "time" not in data_frame.columns:
@@ -917,11 +928,16 @@ def metadata_pane_text():
     for kind, title in (("tf_parameter", "TF identification"), ("constant", "Constants")):
         sections.append((kind, title, ["Name", "Value", "Unit", "Plot name"],
                          ("name", "value", "unit", "display_name")))
+    if file_type == "hdf5" or column_registry.tsv_version == 2:
+        sections.append(("symbol", "Documentation-only symbols", ["Name", "Unit"],
+                         ("name", "unit")))
     for kind, title, headers, fields in sections:
         append_metadata_text_section(lines, title, headers,
                                      metadata_rows_for_kind(kind, fields))
 
     known = {"simulation", "fit"} | {section[0] for section in sections}
+    if file_type == "hdf5" or column_registry.tsv_version == 2:
+        known.add("column")
     for kind in sorted({row["kind"] for row in metadata_rows} - known):
         append_metadata_text_section(
             lines, f"Other metadata ({kind})",
@@ -930,6 +946,18 @@ def metadata_pane_text():
             metadata_rows_for_kind(kind, (
                 "name", "value", "unit", "default_value", "initial_value",
                 "original_initial_value", "lower_bound", "upper_bound", "optimized")))
+    documented = [row for row in metadata_rows if row["kind"] != "column"
+                  and any(row.get(field) is not None for field in
+                          ("description", "tex", "tex_hidden", "unit_tex"))]
+    documented.sort(key=lambda row: (row["kind"], row["name"]))
+    if has_timeseries:
+        documented += column_metadata_rows(data_frame, column_registry)
+    append_metadata_text_section(
+        lines, "Documentation", ["Kind", "Name", "Column name", "Description",
+                                "LaTeX", "Hidden", "LaTeX unit"],
+        [[row["kind"], row["name"], row["value"] if row["kind"] == "column" else None,
+          row.get("description"), row.get("tex"), row.get("tex_hidden"), row.get("unit_tex")]
+         for row in documented])
     return "\n".join(lines) + "\n"
 
 
@@ -1610,6 +1638,22 @@ def on_save_button_clicked(save_button):
                     "units": fixed_hdf5_strings(units),
                     "colors": fixed_hdf5_strings(column_colors),
                 }
+                docs = [column_registry.get(name) for name in data_frame.columns]
+                for field, dataset in zip(DOCUMENTATION_FIELDS,
+                                          ("descriptions", "tex", "tex_hidden", "units_tex")):
+                    values = [getattr(info, field) for info in docs]
+                    # Omit all-absent vectors; keep the symbol pair together.
+                    if field in ("tex", "tex_hidden"):
+                        present = any(info.tex for info in docs)
+                    else:
+                        present = any(value is not None for value in values)
+                    if present:
+                        if field == "tex_hidden":
+                            table_datasets[dataset] = np.array(
+                                [-1 if value is None else value for value in values], dtype=np.int32)
+                        else:
+                            table_datasets[dataset] = fixed_hdf5_strings(
+                                [value or "" for value in values])
 
             # Preserve unrelated HDF5 contents, including unknown metadata
             # groups, datasets and file attributes. Only the plotted table is
@@ -1620,18 +1664,25 @@ def on_save_button_clicked(save_button):
                     source.copy(name, hdf5_file)
                 for name, value in source.attrs.items():
                     hdf5_file.attrs[name] = value
+                if has_timeseries:
+                    for name in ("descriptions", "tex", "tex_hidden", "units_tex"):
+                        if name in hdf5_file and name not in table_datasets:
+                            del hdf5_file[name]
                 for name, values in table_datasets.items():
                     if name not in hdf5_file:
                         hdf5_file.create_dataset(name, data=values)
                         continue
                     dataset = hdf5_file[name]
-                    if (dataset.shape == values.shape
-                            and np.can_cast(values.dtype, dataset.dtype,
-                                            casting="safe")):
-                        # Keep compression, chunk layout and attributes when
-                        # an existing column dataset can be updated in place.
-                        dataset[...] = values
-                        continue
+                    if dataset.shape == values.shape:
+                        if h5py.check_string_dtype(dataset.dtype) is not None:
+                            # NumPy's safe cast ignores HDF5 charset and padding.
+                            # Preserve unchanged vectors, but recreate edited ones.
+                            if np.array_equal(dataset[:], values):
+                                continue
+                        elif np.can_cast(values.dtype, dataset.dtype, casting="safe"):
+                            # Keep the layout of compatible numerical datasets.
+                            dataset[...] = values
+                            continue
                     attributes = dict(dataset.attrs.items())
                     del hdf5_file[name]
                     dataset = hdf5_file.create_dataset(name, data=values)
@@ -1695,6 +1746,12 @@ def on_title_button_clicked(title_button):
     active = Gtk.CheckButton.get_active(title_button)
     # The title belongs to the entire figure, not to any replaceable axis.
     canvas.figure.suptitle(filebase).set_visible(active)
+    redraw_plots()
+    return
+
+
+def on_math_labels_toggled(button):
+    column_registry.math_labels = Gtk.CheckButton.get_active(button)
     redraw_plots()
     return
 
@@ -2163,12 +2220,16 @@ def put_legends():
     for axes, side, names in plot_axis_assignments():
         plotted = list(Axes.get_lines(axes))
         if plotted:
-            labels = [column_registry.alias_label(Line2D.get_label(line))
+            labels = [column_registry.plot_label(Line2D.get_label(line),
+                                                named_value_by_display_name)
                       for line in plotted]
             left = side == "left"
-            Axes.legend(axes, plotted, labels, fontsize=fontsize,
-                        loc="upper left" if left else "upper right",
-                        bbox_to_anchor=(0.0 if left else 1.0, -0.1))
+            legend = Axes.legend(axes, plotted, labels, fontsize=fontsize,
+                                 loc="upper left" if left else "upper right",
+                                 bbox_to_anchor=(0.0 if left else 1.0, -0.1))
+            if column_registry.math_labels:
+                for text in legend.get_texts():
+                    text.set_usetex(False)
         else:
             legend = Axes.get_legend(axes)
             if legend is not None:

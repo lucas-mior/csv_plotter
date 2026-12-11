@@ -66,8 +66,12 @@ class ExtendedTsvTests(unittest.TestCase):
                 if expected["classification"] == "error":
                     with self.assertRaises(TsvFormatError) as error:
                         scan_tsv_sections(stream)
-                    self.assertEqual(error.exception.code, expected["error"])
-                    self.assertEqual(error.exception.line, expected["line"])
+                    code, line = expected["error"], expected["line"]
+                    if name == "bad_version.tsv":
+                        # v2 is now supported; its v1 header is malformed.
+                        code, line = "metadata_header", 3
+                    self.assertEqual(error.exception.code, code)
+                    self.assertEqual(error.exception.line, line)
                 else:
                     variant, rows, _ = scan_tsv_sections(stream)
                     self.assertEqual(variant, expected["classification"])
@@ -237,6 +241,71 @@ class ExtendedTsvTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 write_result_tsv(path, "metadata_only", rows, frame, registry)
             self.assertEqual(path.read_text(), "keep me")
+
+    def test_v2_documentation_roundtrip_and_column_edits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "documented.tsv"
+            tex = r"q_{\mathrm{f}}"
+            rows = [
+                dict(kind="parameter", name="gain", value=2., unit="m^3",
+                     description="Ganho", tex="K", tex_hidden=1, unit_tex="m^{3}"),
+                dict(kind="symbol", name="Vwd", value=None, unit="m^3",
+                     description="Volume de água", tex="V", tex_hidden=0,
+                     unit_tex="m^{3}"),
+                dict(kind="column", name="1", value="qf", unit="kg/s",
+                     description="Vazão", tex=tex, tex_hidden=1, unit_tex="kg/s"),
+                dict(kind="column", name="2", value="qf", unit="g/s",
+                     description="Outra vazão", unit_tex="g/s"),
+            ]
+            path.write_text(serialize_tsv_metadata(rows, 2) +
+                            "# timeseries\ntime [s]\tqf [kg/s]\tqf [g/s]\n0\t1\t1000\n",
+                            encoding="utf-8")
+            state = test_hdf5_colors.ColorsHdf5Tests().state_for(path)
+            state["reload_file_contents"]()
+            self.assertEqual(set(state["named_value_by_display_name"]), {"parameters.gain"})
+            registry = state["column_registry"]
+            names = list(state["data_frame"].columns)
+            self.assertEqual(registry.get(names[1]).tex, tex)
+            self.assertEqual(registry.get(names[1]).tex_hidden, 1)
+            self.assertEqual(registry.get(names[2]).description, "Outra vazão")
+            info = registry.rename(names[1], "feed", "kg/min")
+            self.assertIsNone(info.unit_tex)
+            self.assertEqual(info.tex, tex)
+            state["data_frame"] = state["data_frame"].rename(columns={names[1]: info.internal_name})
+            state["data_frame"] = state["data_frame"][[names[2], info.internal_name, names[0]]]
+            state["on_save_button_clicked"](None)
+            variant, saved, frame, registry = read_result_tsv(path.with_name("documented_new.tsv"))
+            self.assertEqual(registry.tsv_version, 2)
+            self.assertEqual(variant, "combined")
+            self.assertEqual(registry.get(frame.columns[0]).description, "Outra vazão")
+            self.assertEqual(registry.get(frame.columns[1]).tex, tex)
+            self.assertIsNone(registry.get(frame.columns[1]).unit_tex)
+            self.assertEqual(next(row for row in saved if row["kind"] == "symbol")["value"], None)
+            self.assertEqual(next(row for row in saved if row["kind"] == "parameter")["tex_hidden"], 1)
+
+    def test_v2_malformed_documentation(self):
+        header = serialize_tsv_metadata([], 2)
+        valid = ["column", "1", "qf", "kg/s", "", "", "", "", "", "",
+                 "Vazão", "q", "0", "kg/s"]
+        table = "# timeseries\ntime [s]\tqf [kg/s]\n0\t1\n"
+        for index, value in ((1, "01"), (1, "2"), (2, "wrong"), (3, "Pa"),
+                             (4, "1"), (11, ""), (12, "-1"), (13, r"\bad")):
+            with self.subTest(index=index, value=value):
+                row = valid.copy()
+                row[index] = value
+                with self.assertRaises(TsvFormatError):
+                    scan_tsv_sections(io.BytesIO((header + "\t".join(row) + "\n" + table).encode()))
+        with self.assertRaises(TsvFormatError):
+            scan_tsv_sections(io.BytesIO((header + "\t".join(valid) + "\n").encode()))
+        with self.assertRaises(TsvFormatError) as error:
+            scan_tsv_sections(io.BytesIO(header.replace("tsv:2", "tsv:3").encode()))
+        self.assertEqual(error.exception.code, "unsupported_version")
+
+    def test_v1_new_kind_names_remain_unknown(self):
+        rows = [dict(kind="column", name="not_an_index", value="opaque"),
+                dict(kind="symbol", name="a", value="opaque")]
+        _, parsed, _ = scan_tsv_sections(io.BytesIO(serialize_tsv_metadata(rows).encode()))
+        self.assertEqual([row["value"] for row in parsed], ["opaque", "opaque"])
 
     def test_run_key_order_on_save(self):
         rows = [dict(kind="simulation", name=key, value="text")
