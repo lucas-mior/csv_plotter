@@ -107,7 +107,7 @@ fields have these meanings:
 | `default_value` | Declared parameter default |
 | `initial_value` | Effective decision initial value, or original all-state initial condition (see below) |
 | `original_initial_value` | Prepared scalar decision before recovery, warm starts or refinement |
-| `lower_bound`, `upper_bound` | Scalar optimization bounds in the same unit as the value |
+| `lower_bound`, `upper_bound` | Effective bounds for the run, in the native `unit` of the quantity |
 | `optimized` | `1` if active in at least one launched optimizer, otherwise `0` |
 
 Numeric cells are locale-independent IEEE binary64 decimals. Accepted finite
@@ -215,7 +215,7 @@ selecting, reordering or merging documented columns and scalar quantities.
 ### Categories and field applicability
 
 `value` is required and numeric for known numeric categories. Run values and
-column names are text on disk, including numeric-looking values. Symbols
+column names are text on disk, including numeric-looking values. Symbols and signal metadata (`state`, `input`, `output`)
 have no value. Only the listed auxiliary fields and applicable documentation
 fields (see below) may be nonempty for a known category. Optional fields may be absent
 when an older HDF5 file or result lacks them. Writers populate every applicable
@@ -225,7 +225,8 @@ field for which the source has information, including fixed/inactive choices.
 | --- | --- | --- |
 | `simulation` | Run metadata text | none |
 | `fit` | Run metadata text | none |
-| `parameter` | Configured parameter value | `unit`, `default_value` |
+| `parameter` | Configured parameter value | `unit`, `default_value`, `lower_bound`, `upper_bound` |
+| `state`, `input`, `output` | Empty; signal definition and effective bounds | `unit`, `lower_bound`, `upper_bound` |
 | `constant` | Model constant | `unit` |
 | `initial_state` | Effective initial condition used for simulation/replay | `unit`, `initial_value` (original all-state condition in a fit) |
 | `fit_parameter` | Fitted scalar parameter | `unit`, `initial_value`, `original_initial_value`, `lower_bound`, `upper_bound`, `optimized` |
@@ -238,6 +239,36 @@ field for which the source has information, including fixed/inactive choices.
 | `comparison_metric` | Scalar simulation comparison metric | `unit` |
 | `symbol` | Empty | `unit` |
 | `column` | Physical column name (text) | `unit` |
+
+### Effective model and fit bounds
+
+Export one `state`, `input` or `output` row per named runtime signal of the
+exported system, independently of trajectory recording and column selection.
+Use its runtime name, native unit and documentation, with an empty `value`.
+Separate kinds permit a state and output to have the same name. These rows
+are valid in both extended TSV variants and remain independent of physical
+`column` rows. The latter can refer to experimental data, use alternative
+units or be removed/reordered without changing the stored model bounds.
+
+For standalone simulation results, serialize configured parameter and signal
+bounds. For fitting results, serialize the effective optimization bounds
+(including fixed selections) for selected parameters, initial states and
+fitted inputs, and configured model bounds for other quantities. Selected
+parameter bounds are also recorded on their `fit_parameter` rows and selected
+state bounds on their `fit_initial_state` rows. Fitted input bounds are stored
+on `input` rows, not `fit_input` rows (whose `unit` is seconds). Use `-inf`
+and `inf` for unbounded ends, including the runtime signal sentinel values
+`-DBL_MAX` and `DBL_MAX`. Zero is a real bound. Older files without these
+fields or signal rows remain valid; absent fields are not inferred.
+
+For `\tsvglossary`, documented parameters and signals also provide hidden
+`NAMEmin` and `NAMEmax` symbols. Append `^{\mathrm{min}}` and
+`^{\mathrm{max}}` to the mathematical expression (group expressions with
+an existing top-level superscript or prime), inherit the original units,
+and prefix descriptions with `Limite inferior de: ` and `Limite superior de: `.
+This does not require a finite bound or a numerical value. Legacy documented
+column rows and initial-state/fit-parameter rows can also supply the base
+symbol. Do not generate derivatives for constants or standalone symbols.
 
 `tf_parameter` is defined for interchange and future export support, not a
 requirement to add a TF result-saving API. Unknown kinds and unknown run
@@ -256,6 +287,7 @@ The following categories may populate all four documentation fields:
 | `parameter` | Configured parameter definition |
 | `constant` | Constant definition |
 | `initial_state` | State definition |
+| `state`, `input`, `output` | Runtime signal definition |
 | `fit_parameter` | Original selected parameter definition |
 | `fit_initial_state` | Original selected state definition |
 | `fit_prefix_boundary` | State definition |
@@ -441,7 +473,8 @@ The normalized scalar schema is shared between the two formats. Dataset
 prefixes below refer to root datasets. Vectors are aligned by index within
 one group; `names`, `units`, `values` are required together when the group
 exists (run groups require only names and text values, and the fitted-input
-interval group requires names and knot intervals). Optional vectors missing
+interval group requires names and knot intervals; the signal and symbol
+groups require names and units without a values vector). Optional vectors missing
 in older HDF5 files produce empty TSV cells;
 inconsistent vector lengths are errors. Absent groups produce no rows.
 
@@ -449,7 +482,8 @@ inconsistent vector lengths are errors. Absent groups produce no rows.
 | --- | --- |
 | `simulation` | `/simulation_metadata_names`, `/simulation_metadata_values` |
 | `fit` | `/fit_metadata_names`, `/fit_metadata_values` |
-| `parameter` | `/param_names`, `/param_units`, `/param_values`, `/param_default_values` |
+| `parameter` | `/param_names`, `/param_units`, `/param_values`, `/param_default_values`, `/param_lower_bounds`, `/param_upper_bounds` |
+| `state`, `input`, `output` | `/<kind>_names`, `/<kind>_units`, `/<kind>_lower_bounds`, `/<kind>_upper_bounds`; no values vector |
 | `constant` | `/constant_names`, `/constant_units`, `/constant_values` |
 | `initial_state` | `/initial_state_names`, `/initial_state_units`, `/initial_state_values`, `/initial_state_fitted_values` |
 | `fit_parameter` | `/fit_param_names`, `/fit_param_units`, `/fit_param_values`, `/fit_param_initial_values`, `/fit_param_original_initial_values`, `/fit_param_lower_bounds`, `/fit_param_upper_bounds`, `/fit_param_optimized` |
@@ -599,6 +633,7 @@ The following optional vectors belong to the scalar dataset groups:
 | TSV kind | HDF5 documentation datasets |
 | --- | --- |
 | `parameter` | `/param_descriptions`, `/param_tex`, `/param_tex_hidden`, `/param_units_tex` |
+| `state`, `input`, `output` | `/<kind>_descriptions`, `/<kind>_tex`, `/<kind>_tex_hidden`, `/<kind>_units_tex` |
 | `constant` | `/constant_descriptions`, `/constant_tex`, `/constant_tex_hidden`, `/constant_units_tex` |
 | `initial_state` | `/initial_state_descriptions`, `/initial_state_tex`, `/initial_state_tex_hidden`, `/initial_state_units_tex` |
 | `fit_parameter` | `/fit_param_descriptions`, `/fit_param_tex`, `/fit_param_tex_hidden`, `/fit_param_units_tex` |
@@ -668,6 +703,8 @@ for equivalent HDF5 and TSV contents, excluding file identity. Preserve the
 existing Parameters, Fitted parameters, Constants, Simulation, Fitting,
 Optimized inputs and TF identification sections; include Initial states and
 Fitted initial states and expose defaults, original decisions and flags.
+Show configured parameter bounds and the state, input and output bounds in
+the metadata pane. The valueless signal rows are not scalar plot selectors.
 Missing optional fields appear blank in both formats. Unknown categories
 may be shown as generic metadata but must not become numerical signals by
 inference. Input knot sequences are not part of the shared scalar pane.
@@ -774,3 +811,10 @@ csv_plotter README for invocation. Neither runtime should import the other
 project's implementation. The LaTeX backend should accept the valid extended
 fixtures, reject malformed ones, and produce tables and plots from actual
 result exports.
+
+## Support and modifications
+We only support traditional tsv files (header line with column names, followed
+by numbers) and cystemas tsv files (`# cystemas-tsv`). Never introduce
+"versions" of this format . If modifications for the tsv cystemas format are
+needed, try to keep it backwards compatible, but, if not possible, we need to
+update existing tsv files accordingly.

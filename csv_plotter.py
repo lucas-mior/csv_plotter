@@ -913,8 +913,8 @@ def metadata_pane_text():
     sections = [
         ("fit_input", "Optimized inputs", ["Name", "Knot interval (s)"],
          ("name", "value")),
-        ("parameter", "Parameters", ["Name", "Value", "Default", "Unit", "Plot name"],
-         ("name", "value", "default_value", "unit", "display_name")),
+        ("parameter", "Parameters", ["Name", "Value", "Default", "Lower", "Upper", "Unit", "Plot name"],
+         ("name", "value", "default_value", "lower_bound", "upper_bound", "unit", "display_name")),
         ("initial_state", "Initial states", ["Name", "Effective", "Original", "Unit", "Plot name"],
          ("name", "value", "initial_value", "unit", "display_name")),
     ]
@@ -928,6 +928,10 @@ def metadata_pane_text():
     for kind, title in (("tf_parameter", "TF identification"), ("constant", "Constants")):
         sections.append((kind, title, ["Name", "Value", "Unit", "Plot name"],
                          ("name", "value", "unit", "display_name")))
+    for kind in ("state", "input", "output"):
+        sections.append((kind, kind.capitalize() + " bounds",
+                         ["Name", "Lower", "Upper", "Unit"],
+                         ("name", "lower_bound", "upper_bound", "unit")))
     sections.append(("symbol", "Documentation-only symbols", ["Name", "Unit"],
                      ("name", "unit")))
     for kind, title, headers, fields in sections:

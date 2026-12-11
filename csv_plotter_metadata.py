@@ -38,6 +38,11 @@ DECISION_FIELDS = {
 }
 
 
+SIGNAL_KINDS = ("state", "input", "output")
+VALUELESS_KINDS = ("symbol", *SIGNAL_KINDS)
+BOUND_FIELDS = {"lower_bound": "lower_bounds", "upper_bound": "upper_bounds"}
+
+
 def normalize_metadata_rows(rows):
     """Copy rows into the common schema, rejecting duplicate identities.
 
@@ -227,10 +232,10 @@ def column_metadata_rows(frame, registry):
 
 def _read_hdf5_group(handle, prefix, kind, optional_fields):
     required = [f"{prefix}_{suffix}" for suffix in ("names", "units")]
-    if kind != "symbol":
+    if kind not in VALUELESS_KINDS:
         required.append(f"{prefix}_values")
     elif f"{prefix}_values" in handle:
-        raise ValueError("Symbol group cannot contain values")
+        raise ValueError(f"{kind.capitalize()} group cannot contain values")
     docs = [f"{prefix}_{suffix}" for suffix in
             ("descriptions", "tex", "tex_hidden", "units_tex")]
     optional = {field: f"{prefix}_{suffix}"
@@ -239,10 +244,10 @@ def _read_hdf5_group(handle, prefix, kind, optional_fields):
         return None
     if not all(path in handle for path in required):
         raise ValueError(f"HDF5 file has incomplete /{prefix}_* metadata")
-    names = read_hdf5_strings(handle, required[0], strict=kind == "symbol")
-    units = read_hdf5_strings(handle, required[1], len(names), strict=kind == "symbol")
+    names = read_hdf5_strings(handle, required[0], strict=kind in VALUELESS_KINDS)
+    units = read_hdf5_strings(handle, required[1], len(names), strict=kind in VALUELESS_KINDS)
     values = (read_hdf5_float_vector(handle, required[2], len(names))
-              if kind != "symbol" else [None] * len(names))
+              if kind not in VALUELESS_KINDS else [None] * len(names))
     rows = [{"kind": kind, "name": name, "unit": unit,
              "value": float(value) if value is not None else None}
             for name, unit, value in zip(names, units, values)]
@@ -258,11 +263,11 @@ def _read_hdf5_group(handle, prefix, kind, optional_fields):
             else:
                 row[field] = float(value)
     read_hdf5_documentation(handle, prefix + "_", rows)
-    if kind == "symbol":
+    if kind in VALUELESS_KINDS:
         for name, unit in zip(names, units):
             if not name or any((ord(char) < 32 and char not in "\t\r\n")
                                or ord(char) == 127 for char in name + unit):
-                raise ValueError("Invalid symbol name or unit")
+                raise ValueError(f"Invalid {kind} name or unit")
     if len(set(names)) != len(names):
         raise ValueError(f"Duplicate metadata name in /{prefix}_names")
     return rows
@@ -297,7 +302,9 @@ def read_hdf5_named_values(handle, kind):
                "tf_parameter": "tf_param"}
     fields = {}
     if kind == "parameter":
-        fields = {"default_value": "default_values"}
+        fields = {"default_value": "default_values", **BOUND_FIELDS}
+    elif kind in SIGNAL_KINDS:
+        fields = BOUND_FIELDS
     elif kind in ("fit_parameter", "fit_initial_state"):
         fields = DECISION_FIELDS
     elif kind == "initial_state":
@@ -369,6 +376,8 @@ def read_hdf5_metadata(handle):
             + read_hdf5_named_values(handle, "fit_target")
             + read_hdf5_named_values(handle, "fit_prefix_boundary")
             + read_hdf5_named_values(handle, "symbol")
+            + [row for kind in SIGNAL_KINDS
+               for row in read_hdf5_named_values(handle, kind)]
             + read_hdf5_column_metadata(handle))
     return normalize_metadata_rows(rows)
 
@@ -381,7 +390,8 @@ TSV_METADATA_HEADER = "\t".join(METADATA_FIELDS)
 
 TSV_AUX_FIELDS = {
     "simulation": (), "fit": (),
-    "parameter": ("unit", "default_value"),
+    "parameter": ("unit", "default_value", *BOUND_FIELDS),
+    **{kind: ("unit", *BOUND_FIELDS) for kind in SIGNAL_KINDS},
     "constant": ("unit",), "tf_parameter": ("unit",),
     "initial_state": ("unit", "initial_value"),
     "fit_parameter": ("unit", *DECISION_FIELDS),
@@ -391,11 +401,11 @@ TSV_AUX_FIELDS = {
     "comparison_metric": ("unit",), "column": ("unit",), "symbol": ("unit",),
 }
 TSV_TEXT_KINDS = ("simulation", "fit")
-TSV_DOC_KINDS = set(SCALAR_NAMESPACES) | {"column", "symbol", "fit_prefix_boundary"}
+TSV_DOC_KINDS = set(SCALAR_NAMESPACES) | {"column", "symbol", "fit_prefix_boundary", *SIGNAL_KINDS}
 TSV_KIND_ORDER = ("simulation", "fit", "fit_target", "fit_input", "fit_input_knot",
                   "fit_prefix_boundary", "parameter", "initial_state", "fit_parameter",
                   "fit_initial_state", "tf_parameter", "constant", "comparison_metric",
-                  "symbol", "column")
+                  "symbol", *SIGNAL_KINDS, "column")
 TSV_RUN_KEY_ORDER = {
     "simulation": ("simulation_date", "started_at", "ended_at", "elapsed_seconds",
                    "converged", "pre_initialized", "integration_method", "input_file"),
@@ -459,7 +469,7 @@ def _tsv_metadata_row(text, line):
     name, value, unit = (_tsv_decode_text(cell, line) for cell in cells[1:4])
     if not name:
         raise TsvFormatError("name", line, "empty metadata name")
-    if kind in TSV_AUX_FIELDS and kind not in (*TSV_TEXT_KINDS, "column", "symbol"):
+    if kind in TSV_AUX_FIELDS and kind not in (*TSV_TEXT_KINDS, "column", *VALUELESS_KINDS):
         value = _tsv_number(value, line, required=True)
     row = dict(zip(BASE_FIELDS[:4], (kind, name, value, unit)))
     for field, cell in zip(BASE_FIELDS[4:-1], cells[4:9]):
@@ -478,9 +488,9 @@ def _tsv_metadata_row(text, line):
         prefix, _, metric = name.partition(":")
         if not prefix or not metric or not math.isfinite(value):
             raise TsvFormatError("comparison_metric", line, "invalid comparison metric")
-    if kind == "symbol" and value:
-        raise TsvFormatError("symbol_value", line, "symbol cannot have a value")
-    if kind == "symbol":
+    if kind in VALUELESS_KINDS and value:
+        raise TsvFormatError("symbol_value", line, f"{kind} cannot have a value")
+    if kind in VALUELESS_KINDS:
         row["value"] = None
     if kind == "column" and (not re.fullmatch(r"0|[1-9][0-9]*", name) or not value):
         raise TsvFormatError("column_index", line, "invalid column reference")
@@ -637,9 +647,9 @@ def serialize_tsv_metadata(rows):
     lines = [TSV_SIGNATURE, TSV_METADATA_MARKER, TSV_METADATA_HEADER]
     for row in rows:
         kind = row["kind"]
-        numeric = kind in TSV_AUX_FIELDS and kind not in (*TSV_TEXT_KINDS, "column", "symbol")
+        numeric = kind in TSV_AUX_FIELDS and kind not in (*TSV_TEXT_KINDS, "column", *VALUELESS_KINDS)
         value = row["value"]
-        if kind == "symbol" and value is None:
+        if kind in VALUELESS_KINDS and value is None:
             value = ""
         cells = [kind, _tsv_encode_text(row["name"]),
                  repr(float(value)) if numeric else _tsv_encode_text(value),
