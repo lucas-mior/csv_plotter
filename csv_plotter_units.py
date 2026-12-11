@@ -191,7 +191,6 @@ class ColumnRegistry:
     def __init__(self, entries=()):
         self._entries = {entry.internal_name: entry for entry in entries}
         self._aliases = {}
-        self.tsv_version = 1
         self.math_labels = False
         if len(self._entries) != len(entries):
             raise ValueError("Duplicate internal column names")

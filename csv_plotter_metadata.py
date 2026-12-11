@@ -1,6 +1,6 @@
 """Shared scalar metadata, Cystemas HDF5 and extended TSV adapters.
 
-The normalized rows follow tsv-format.md and tsv-format-v2.md. Missing auxiliary fields are None;
+The normalized rows follow tsv-format.md. Missing auxiliary fields are None;
 run metadata is text, and scalar values are native-unit binary64 numbers.
 The format adapters are independent of GTK.
 """
@@ -12,13 +12,13 @@ import numpy as np
 import pandas as pd
 
 
-V1_FIELDS = (
+BASE_FIELDS = (
     "kind", "name", "value", "unit", "default_value", "initial_value",
     "original_initial_value", "lower_bound", "upper_bound", "optimized",
 )
 
 DOCUMENTATION_FIELDS = ("description", "tex", "tex_hidden", "unit_tex")
-METADATA_FIELDS = V1_FIELDS + DOCUMENTATION_FIELDS
+METADATA_FIELDS = BASE_FIELDS + DOCUMENTATION_FIELDS
 
 SCALAR_NAMESPACES = {
     "parameter": "parameters",
@@ -373,13 +373,11 @@ def read_hdf5_metadata(handle):
     return normalize_metadata_rows(rows)
 
 
-# Extended TSV versions. The C detector uses these same exact markers.
-TSV_PREFIX = "# cystemas-tsv:"
-TSV_SIGNATURE = TSV_PREFIX + "1"
+# Extended TSV. The C detector uses these same exact markers.
+TSV_SIGNATURE = "# cystemas-tsv"
 TSV_METADATA_MARKER = "# metadata"
 TSV_TIMESERIES_MARKER = "# timeseries"
-TSV_METADATA_HEADER = "\t".join(V1_FIELDS)
-TSV_METADATA_HEADER_V2 = "\t".join(METADATA_FIELDS)
+TSV_METADATA_HEADER = "\t".join(METADATA_FIELDS)
 
 TSV_AUX_FIELDS = {
     "simulation": (), "fit": (),
@@ -390,14 +388,14 @@ TSV_AUX_FIELDS = {
     "fit_initial_state": ("unit", *DECISION_FIELDS),
     "fit_input": ("unit",), "fit_target": ("unit",),
     "fit_input_knot": ("initial_value",), "fit_prefix_boundary": ("unit",),
-    "comparison_metric": ("unit",),
+    "comparison_metric": ("unit",), "column": ("unit",), "symbol": ("unit",),
 }
 TSV_TEXT_KINDS = ("simulation", "fit")
-V2_AUX_FIELDS = dict(TSV_AUX_FIELDS, column=("unit",), symbol=("unit",))
-V2_DOC_KINDS = set(SCALAR_NAMESPACES) | {"column", "symbol", "fit_prefix_boundary"}
+TSV_DOC_KINDS = set(SCALAR_NAMESPACES) | {"column", "symbol", "fit_prefix_boundary"}
 TSV_KIND_ORDER = ("simulation", "fit", "fit_target", "fit_input", "fit_input_knot",
                   "fit_prefix_boundary", "parameter", "initial_state", "fit_parameter",
-                  "fit_initial_state", "tf_parameter", "constant", "comparison_metric")
+                  "fit_initial_state", "tf_parameter", "constant", "comparison_metric",
+                  "symbol", "column")
 TSV_RUN_KEY_ORDER = {
     "simulation": ("simulation_date", "started_at", "ended_at", "elapsed_seconds",
                    "converged", "pre_initialized", "integration_method", "input_file"),
@@ -448,31 +446,30 @@ def _tsv_number(text, line, required=False):
     return value
 
 
-def _tsv_metadata_row(text, line, version=1):
-    fields = V1_FIELDS if version == 1 else METADATA_FIELDS
-    aux = TSV_AUX_FIELDS if version == 1 else V2_AUX_FIELDS
+def _tsv_metadata_row(text, line):
     if not text:
         raise TsvFormatError("blank_metadata_line", line, "blank metadata line")
     cells = text.split("\t")
-    if len(cells) != len(fields):
-        raise TsvFormatError("cell_count", line, f"expected {len(fields)} metadata cells")
+    if len(cells) != len(METADATA_FIELDS):
+        raise TsvFormatError("cell_count", line,
+                             f"expected {len(METADATA_FIELDS)} metadata cells")
     kind = cells[0]
     if not re.fullmatch(r"[a-z][a-z0-9_]*", kind):
         raise TsvFormatError("kind", line, "invalid metadata kind")
     name, value, unit = (_tsv_decode_text(cell, line) for cell in cells[1:4])
     if not name:
         raise TsvFormatError("name", line, "empty metadata name")
-    if kind in aux and kind not in (*TSV_TEXT_KINDS, "column", "symbol"):
+    if kind in TSV_AUX_FIELDS and kind not in (*TSV_TEXT_KINDS, "column", "symbol"):
         value = _tsv_number(value, line, required=True)
-    row = dict(zip(V1_FIELDS[:4], (kind, name, value, unit)))
-    for field, cell in zip(V1_FIELDS[4:-1], cells[4:9]):
+    row = dict(zip(BASE_FIELDS[:4], (kind, name, value, unit)))
+    for field, cell in zip(BASE_FIELDS[4:-1], cells[4:9]):
         row[field] = _tsv_number(cell, line)
     if cells[9] not in ("", "0", "1"):
         raise TsvFormatError("optimized_flag", line, "invalid optimized flag")
     row["optimized"] = int(cells[9]) if cells[9] else None
-    if kind in aux:
-        for field in V1_FIELDS[3:]:
-            if field not in aux[kind] and row[field] not in (None, ""):
+    if kind in TSV_AUX_FIELDS:
+        for field in BASE_FIELDS[3:]:
+            if field not in TSV_AUX_FIELDS[kind] and row[field] not in (None, ""):
                 raise TsvFormatError("inapplicable_field", line,
                                      f"inapplicable metadata field {field}")
     if kind == "fit_input" and unit != "s":
@@ -481,29 +478,26 @@ def _tsv_metadata_row(text, line, version=1):
         prefix, _, metric = name.partition(":")
         if not prefix or not metric or not math.isfinite(value):
             raise TsvFormatError("comparison_metric", line, "invalid comparison metric")
-    if version == 2:
-        if kind == "symbol" and value:
-            raise TsvFormatError("symbol_value", line, "symbol cannot have a value")
-        if kind == "symbol":
-            row["value"] = None
-        if kind == "column" and (not re.fullmatch(r"0|[1-9][0-9]*", name) or not value):
-            raise TsvFormatError("column_index", line, "invalid column reference")
-        for field, cell in zip(DOCUMENTATION_FIELDS, cells[10:]):
-            if field == "tex_hidden":
-                if cell not in ("", "0", "1"):
-                    raise TsvFormatError("tex_hidden", line, "invalid visibility flag")
-                row[field] = int(cell) if cell else None
-            else:
-                row[field] = _tsv_decode_text(cell, line) or None
-        if kind in aux and kind not in V2_DOC_KINDS and any(
-                row[field] is not None for field in DOCUMENTATION_FIELDS):
-            raise TsvFormatError("inapplicable_field", line, "inapplicable documentation")
-        try:
-            validate_documentation(row)
-        except ValueError as exc:
-            raise TsvFormatError("documentation", line, str(exc)) from exc
-    else:
-        row.update(dict.fromkeys(DOCUMENTATION_FIELDS))
+    if kind == "symbol" and value:
+        raise TsvFormatError("symbol_value", line, "symbol cannot have a value")
+    if kind == "symbol":
+        row["value"] = None
+    if kind == "column" and (not re.fullmatch(r"0|[1-9][0-9]*", name) or not value):
+        raise TsvFormatError("column_index", line, "invalid column reference")
+    for field, cell in zip(DOCUMENTATION_FIELDS, cells[10:]):
+        if field == "tex_hidden":
+            if cell not in ("", "0", "1"):
+                raise TsvFormatError("tex_hidden", line, "invalid visibility flag")
+            row[field] = int(cell) if cell else None
+        else:
+            row[field] = _tsv_decode_text(cell, line) or None
+    if kind in TSV_AUX_FIELDS and kind not in TSV_DOC_KINDS and any(
+            row[field] is not None for field in DOCUMENTATION_FIELDS):
+        raise TsvFormatError("inapplicable_field", line, "inapplicable documentation")
+    try:
+        validate_documentation(row)
+    except ValueError as exc:
+        raise TsvFormatError("documentation", line, str(exc)) from exc
     return row
 
 
@@ -526,21 +520,19 @@ def scan_tsv_sections(stream):
     """Validate extended sections on a binary stream; return variant, rows, offset.
 
     The offset points to the conventional header, or is None if absent.
-    Legacy candidates are left to the unchanged legacy table reader.
+    Ordinary candidates are left to the unchanged ordinary table reader.
     """
     stream.seek(0)
     first = stream.readline()
     if first.startswith(b"\xef\xbb\xbf"):
         first = first[3:]
-    if not first.startswith(TSV_PREFIX.encode("ascii")):
-        return "legacy", [], 0
+    if not first.startswith(TSV_SIGNATURE.encode("ascii")):
+        return "ordinary", [], 0
     signature = _tsv_physical_line(first, 1)
-    if signature not in (TSV_SIGNATURE, TSV_PREFIX + "2"):
-        raise TsvFormatError("unsupported_version", 1, "unsupported or malformed TSV version")
-    version = int(signature[-1])
-    metadata_header = TSV_METADATA_HEADER if version == 1 else TSV_METADATA_HEADER_V2
+    if signature != TSV_SIGNATURE:
+        raise TsvFormatError("signature", 1, "invalid extended TSV signature")
     for line, expected, code in ((2, TSV_METADATA_MARKER, "metadata_marker"),
-                                 (3, metadata_header, "metadata_header")):
+                                 (3, TSV_METADATA_HEADER, "metadata_header")):
         if _tsv_physical_line(stream.readline(), line) != expected:
             raise TsvFormatError(code, line, f"expected {expected}")
     rows = []
@@ -556,17 +548,17 @@ def scan_tsv_sections(stream):
             if text == TSV_TIMESERIES_MARKER:
                 offset = stream.tell()
                 continue
-            row = _tsv_metadata_row(text, line, version)
+            row = _tsv_metadata_row(text, line)
             key = (row["kind"], row["name"])
             if key in seen:
                 raise TsvFormatError("duplicate_key", line, "duplicate metadata key")
             seen.add(key)
             rows.append(row)
-            if version == 2 and row["kind"] == "column":
+            if row["kind"] == "column":
                 column_lines[row["name"]] = line
         else:
             if (text in (TSV_METADATA_MARKER, TSV_TIMESERIES_MARKER)
-                    or text.startswith(TSV_PREFIX)):
+                    or text.startswith(TSV_SIGNATURE)):
                 raise TsvFormatError("extra_section", line, "unexpected extra section")
             if not header_found:
                 if not text.strip(" \t"):
@@ -606,24 +598,17 @@ def read_result_tsv(filename):
 
     with open(filename, "rb") as stream:
         variant, rows, offset = scan_tsv_sections(stream)
-        stream.seek(0)
-        signature = stream.readline().removeprefix(b"\xef\xbb\xbf").rstrip(b"\r\n")
-        version = 2 if signature == b"# cystemas-tsv:2" else 1
         if variant == "metadata_only":
-            registry = ColumnRegistry()
-            registry.tsv_version = version
-            return variant, rows, pd.DataFrame(), registry
-        if variant == "legacy":
+            return variant, rows, pd.DataFrame(), ColumnRegistry()
+        if variant == "ordinary":
             frame, registry = read_delimited(filename, "\t")
         else:
             # Reuse the same file descriptor after validation. TextIOWrapper
             # supports absolute byte offsets at UTF-8 character boundaries.
             stream.seek(offset)
             with io.TextIOWrapper(stream, encoding="utf-8", newline="") as text:
-                frame, registry = read_delimited(text, "\t", literal_header=version == 2)
-    registry.tsv_version = version
-    if version == 2:
-        apply_column_documentation(rows, registry)
+                frame, registry = read_delimited(text, "\t", literal_header=True)
+    apply_column_documentation(rows, registry)
     return variant, rows, frame, registry
 
 
@@ -634,50 +619,42 @@ def _tsv_encode_text(text):
             .replace("\n", "\\n").replace("\r", "\\r"))
 
 
-def serialize_tsv_metadata(rows, version=1):
+def serialize_tsv_metadata(rows):
     """Produce a validated metadata preamble before opening output."""
-    if version not in (1, 2):
-        raise ValueError("Unsupported TSV version")
     rows = normalize_metadata_rows(rows)
-    kinds = TSV_KIND_ORDER if version == 1 else TSV_KIND_ORDER + ("symbol", "column")
-    order = {kind: index for index, kind in enumerate(kinds)}
-    aux = TSV_AUX_FIELDS if version == 1 else V2_AUX_FIELDS
+    order = {kind: index for index, kind in enumerate(TSV_KIND_ORDER)}
     run_order = {kind: {name: index for index, name in enumerate(keys)}
                  for kind, keys in TSV_RUN_KEY_ORDER.items()}
 
     def sort_key(row):
         kind = row["kind"]
         keys = run_order.get(kind, {})
-        position = (int(row["name"]) if version == 2 and kind == "column"
+        position = (int(row["name"]) if kind == "column"
                     else keys.get(row["name"], len(keys)))
         return order.get(kind, len(order)), position
 
     rows.sort(key=sort_key)
-    lines = [TSV_PREFIX + str(version), TSV_METADATA_MARKER,
-             TSV_METADATA_HEADER if version == 1 else TSV_METADATA_HEADER_V2]
+    lines = [TSV_SIGNATURE, TSV_METADATA_MARKER, TSV_METADATA_HEADER]
     for row in rows:
         kind = row["kind"]
-        numeric = kind in aux and kind not in (*TSV_TEXT_KINDS, "column", "symbol")
-        if version == 1 and any(row[field] is not None for field in DOCUMENTATION_FIELDS):
-            raise ValueError("Version 1 cannot store documentation")
+        numeric = kind in TSV_AUX_FIELDS and kind not in (*TSV_TEXT_KINDS, "column", "symbol")
         value = row["value"]
-        if version == 2 and kind == "symbol" and value is None:
+        if kind == "symbol" and value is None:
             value = ""
         cells = [kind, _tsv_encode_text(row["name"]),
                  repr(float(value)) if numeric else _tsv_encode_text(value),
                  _tsv_encode_text(row["unit"])]
         cells.extend("" if row[field] is None else repr(float(row[field]))
-                     for field in V1_FIELDS[4:-1])
+                     for field in BASE_FIELDS[4:-1])
         flag = row["optimized"]
         if flag is not None and flag not in (0, 1):
             raise ValueError("Invalid optimized flag")
         cells.append("" if flag is None else str(int(flag)))
-        if version == 2:
-            cells.extend("" if row[field] is None else
-                         str(row[field]) if field == "tex_hidden" else
-                         _tsv_encode_text(row[field]) for field in DOCUMENTATION_FIELDS)
+        cells.extend("" if row[field] is None else
+                     str(row[field]) if field == "tex_hidden" else
+                     _tsv_encode_text(row[field]) for field in DOCUMENTATION_FIELDS)
         line = "\t".join(cells)
-        _tsv_metadata_row(line, len(lines) + 1, version)
+        _tsv_metadata_row(line, len(lines) + 1)
         lines.append(line)
     return "\n".join(lines) + "\n"
 
@@ -686,32 +663,29 @@ def write_result_tsv(filename, variant, rows, frame, registry):
     """Retain the loaded file variant; never silently discard metadata."""
     from csv_plotter_units import write_tsv, write_tsv_stream
 
-    if variant == "legacy":
+    if variant == "ordinary":
         if rows:
-            raise ValueError("Legacy TSV cannot store scalar metadata")
+            raise ValueError("Ordinary TSV cannot store scalar metadata")
         write_tsv(filename, frame, registry)
         return
     if variant not in ("metadata_only", "combined"):
         raise ValueError(f"Unknown TSV variant {variant!r}")
-    version = registry.tsv_version
-    if version == 2:
-        if variant == "metadata_only" and any(row["kind"] == "column" for row in rows):
-            raise ValueError("Metadata-only TSV cannot store column documentation")
-        rows = ([row for row in rows if row["kind"] != "column"]
-                + column_metadata_rows(frame, registry))
-    preamble = serialize_tsv_metadata(rows, version)
+    if variant == "metadata_only" and any(row["kind"] == "column" for row in rows):
+        raise ValueError("Metadata-only TSV cannot store column documentation")
+    rows = ([row for row in rows if row["kind"] != "column"]
+            + column_metadata_rows(frame, registry))
+    preamble = serialize_tsv_metadata(rows)
     if variant == "metadata_only" and len(frame.columns):
         raise ValueError("Metadata-only TSV cannot store time-series columns")
     if variant == "combined":
         header = "\t".join(registry.headers(frame.columns, include_colors=True))
         if (not header.strip(" \t") or any(char in header for char in "\r\n\0")
                 or header in (TSV_METADATA_MARKER, TSV_TIMESERIES_MARKER)
-                or header.startswith(TSV_PREFIX)):
+                or header.startswith(TSV_SIGNATURE)):
             raise ValueError("Invalid extended TSV time-series header")
-        if version == 2:
-            # Validate the generated references against the actual header.
-            scan_tsv_sections(io.BytesIO((preamble + TSV_TIMESERIES_MARKER
-                                         + "\n" + header + "\n").encode("utf-8")))
+        # Validate the generated references against the actual header.
+        scan_tsv_sections(io.BytesIO((preamble + TSV_TIMESERIES_MARKER
+                                     + "\n" + header + "\n").encode("utf-8")))
     # Encoding failures are detected before truncating the destination.
     preamble.encode("utf-8")
     with open(filename, "w", encoding="utf-8", newline="") as stream:

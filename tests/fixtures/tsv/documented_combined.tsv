@@ -1,0 +1,20 @@
+# cystemas-tsv
+# metadata
+kind	name	value	unit	default_value	initial_value	original_initial_value	lower_bound	upper_bound	optimized	description	tex	tex_hidden	unit_tex
+parameter	R	1.5	m	1.5						Raio	R	0	m
+constant	zero	-0.0	1										1
+symbol	Vwd		m³							Volume de água	V_{\\mathrm{wd}}	0	m^{3}
+symbol	Cp		J/(kg*K)							Calor específico	C_p	1	J/(kg\\,K)
+symbol	eff		%										\\%
+symbol	I		µA										\\mu A
+symbol	unknown		custom										
+symbol	empty												
+column	0	time	s										s
+column	1	qf	kg/s							Vazão\tmedida	q_{\\mathrm{f}}	0	kg/s
+column	2	elapsed	ms										ms
+column	3	qf	t/h							Vazão calculada	q_{\\mathrm{f}}^{\\mathrm{ref}}	1	
+column	4	temperature	degC										{}^\\circ C
+# timeseries
+time [s]	qf [kg/s]{color="#112233"}	elapsed [ms]	qf [t/h]	temperature [degC]
+0	1	0	3.6	20
+1	2	1000	7.2	21

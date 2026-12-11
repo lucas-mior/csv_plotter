@@ -20,7 +20,7 @@ from csv_plotter_metadata import (
 import test_hdf5_colors
 
 
-FIXTURES = Path(__file__).parent / "fixtures" / "tsv_v1"
+FIXTURES = Path(__file__).parent / "fixtures" / "tsv"
 
 
 def rows_by_key(rows):
@@ -120,10 +120,9 @@ class ResultMetadataTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Conflicting"):
                 read_hdf5_metadata(h)
 
-        v2 = FIXTURES.parent / "tsv_v2"
-        manifest = json.loads((v2 / "manifest.json").read_text())
+        manifest = json.loads((FIXTURES / "manifest.json").read_text())
         for name in manifest["hdf5_invalid"]:
-            with self.subTest(name=name), h5py.File(v2 / name, "r") as handle:
+            with self.subTest(name=name), h5py.File(FIXTURES / name, "r") as handle:
                 with self.assertRaises(ValueError):
                     read_hdf5_metadata(handle)
 
@@ -255,7 +254,7 @@ class ResultMetadataTests(unittest.TestCase):
         self.assertTrue(state["named_values"])
         self.assertTrue(state["fit_metadata"])
         self.assertTrue(state["fit_inputs"])
-        state["filename"] = str(FIXTURES / "legacy_timeseries.tsv")
+        state["filename"] = str(FIXTURES / "ordinary_timeseries.tsv")
         state["reload_file_contents"]()
         for field in ("metadata_rows", "named_values", "fit_metadata",
                       "simulation_metadata", "fit_inputs"):

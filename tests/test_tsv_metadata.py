@@ -96,7 +96,7 @@ class TsvMetadataTests(unittest.TestCase):
 
     def test_empty_color_does_not_add_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'legacy.tsv'
+            path = Path(directory) / 'ordinary.tsv'
             path.write_text('time[s]\tQ[W]\n0\t2\n', encoding='utf-8')
             frame, registry = read_tsv(path)
             write_tsv(path, frame, registry)

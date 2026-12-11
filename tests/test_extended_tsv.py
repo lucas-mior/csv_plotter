@@ -17,7 +17,7 @@ from matplotlib.figure import Figure
 from matplotlib.axes import Axes
 
 from csv_plotter_metadata import (
-    METADATA_FIELDS, TSV_AUX_FIELDS, TSV_TEXT_KINDS, TsvFormatError,
+    BASE_FIELDS, METADATA_FIELDS, TSV_AUX_FIELDS, TSV_TEXT_KINDS, TsvFormatError,
     read_result_tsv, scan_tsv_sections, serialize_tsv_metadata, write_result_tsv,
 )
 from csv_plotter_units import read_tsv
@@ -25,7 +25,7 @@ import test_hdf5_colors
 import test_selector_namespaces
 import test_tf_identification_metadata
 
-FIXTURES = Path(__file__).parent / "fixtures" / "tsv_v1"
+FIXTURES = Path(__file__).parent / "fixtures" / "tsv"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text())
 REFERENCE = json.loads((FIXTURES / "expected_metadata.json").read_text())
 
@@ -39,8 +39,9 @@ class ExtendedTsvTests(unittest.TestCase):
         for key, row in expected.items():
             self.assertEqual(set(actual[key]), set(METADATA_FIELDS))
             for field, value in row.items():
-                if (field in METADATA_FIELDS[4:] or field == "value"
-                        and key[0] in TSV_AUX_FIELDS and key[0] not in TSV_TEXT_KINDS):
+                if (field in BASE_FIELDS[4:] or field == "value"
+                        and key[0] in TSV_AUX_FIELDS
+                        and key[0] not in (*TSV_TEXT_KINDS, "column", "symbol")):
                     if value in ("nan", "inf", "-inf"):
                         value = float(value)
                 other = actual[key][field]
@@ -67,9 +68,6 @@ class ExtendedTsvTests(unittest.TestCase):
                     with self.assertRaises(TsvFormatError) as error:
                         scan_tsv_sections(stream)
                     code, line = expected["error"], expected["line"]
-                    if name == "bad_version.tsv":
-                        # v2 is now supported; its v1 header is malformed.
-                        code, line = "metadata_header", 3
                     self.assertEqual(error.exception.code, code)
                     self.assertEqual(error.exception.line, line)
                 else:
@@ -77,17 +75,6 @@ class ExtendedTsvTests(unittest.TestCase):
                     self.assertEqual(variant, expected["classification"])
                     if name in REFERENCE:
                         self.assert_metadata_equal(rows, REFERENCE[name])
-
-        v2 = FIXTURES.parent / "tsv_v2"
-        manifest = json.loads((v2 / "manifest.json").read_text())
-        for name, expected in manifest["tsv_valid"].items():
-            with self.subTest(name=name), (v2 / name).open("rb") as stream:
-                variant, _, _ = scan_tsv_sections(stream)
-                self.assertEqual(variant, expected)
-        for name in manifest["tsv_invalid"]:
-            with self.subTest(name=name), (v2 / name).open("rb") as stream:
-                with self.assertRaises(TsvFormatError):
-                    scan_tsv_sections(stream)
 
     def test_all_valid_extended_fixtures_roundtrip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -99,7 +86,7 @@ class ExtendedTsvTests(unittest.TestCase):
                     variant, rows, frame, registry = read_result_tsv(FIXTURES / name)
                     write_result_tsv(path, variant, rows, frame, registry)
                     raw = path.read_bytes()
-                    self.assertTrue(raw.startswith(b"# cystemas-tsv:1\n"))
+                    self.assertTrue(raw.startswith(b"# cystemas-tsv\n"))
                     self.assertTrue(raw.endswith(b"\n"))
                     self.assertNotIn(b"\r", raw)
                     new_variant, new_rows, new_frame, new_registry = read_result_tsv(path)
@@ -107,19 +94,7 @@ class ExtendedTsvTests(unittest.TestCase):
                     self.assert_metadata_equal(new_rows, rows)
                     self.assert_tables_equal((frame, registry), (new_frame, new_registry))
 
-            v2 = FIXTURES.parent / "tsv_v2"
-            manifest = json.loads((v2 / "manifest.json").read_text())
-            for name in manifest["tsv_valid"]:
-                with self.subTest(name=name):
-                    variant, rows, frame, registry = read_result_tsv(v2 / name)
-                    write_result_tsv(path, variant, rows, frame, registry)
-                    new_variant, new_rows, new_frame, new_registry = read_result_tsv(path)
-                    self.assertEqual(new_variant, variant)
-                    self.assertEqual(new_registry.tsv_version, 2)
-                    self.assert_metadata_equal(new_rows, rows)
-                    self.assert_tables_equal((frame, registry), (new_frame, new_registry))
-
-    def test_equivalent_hdf5_tsv_and_legacy_tables(self):
+    def test_equivalent_hdf5_tsv_and_ordinary_tables(self):
         for pair in MANIFEST["equivalence_pairs"]:
             with self.subTest(pair=pair):
                 tsv_path = FIXTURES / pair["tsv"]
@@ -136,12 +111,10 @@ class ExtendedTsvTests(unittest.TestCase):
                 self.assertEqual(tsv["named_value_by_display_name"],
                                  hdf5["named_value_by_display_name"])
 
-        v2 = FIXTURES.parent / "tsv_v2"
-        manifest = json.loads((v2 / "manifest.json").read_text())
-        for tsv_name, h5_name in manifest["pairs"]:
+        for tsv_name, h5_name in MANIFEST["documentation_pairs"]:
             with self.subTest(tsv=tsv_name, hdf5=h5_name):
-                variant, rows, frame, registry = read_result_tsv(v2 / tsv_name)
-                hdf5 = test_hdf5_colors.ColorsHdf5Tests().state_for(v2 / h5_name)
+                variant, rows, frame, registry = read_result_tsv(FIXTURES / tsv_name)
+                hdf5 = test_hdf5_colors.ColorsHdf5Tests().state_for(FIXTURES / h5_name)
                 hdf5["reload_file_contents"]()
                 self.assert_metadata_equal(hdf5["metadata_rows"], rows)
                 self.assert_tables_equal((frame, registry),
@@ -191,7 +164,7 @@ class ExtendedTsvTests(unittest.TestCase):
             self.assert_metadata_equal(rows, state["metadata_rows"])
             for file, variant, has_data in (("simulation_complete.tsv", "combined", True),
                                             ("empty_metadata.tsv", "metadata_only", False),
-                                            ("legacy_timeseries.tsv", "legacy", True)):
+                                            ("ordinary_timeseries.tsv", "ordinary", True)):
                 state["filename"] = str(FIXTURES / file)
                 state["reload_file_contents"]()
                 self.assertEqual(state["tsv_variant"], variant)
@@ -276,7 +249,7 @@ class ExtendedTsvTests(unittest.TestCase):
                 write_result_tsv(path, "metadata_only", rows, frame, registry)
             self.assertEqual(path.read_text(), "keep me")
 
-    def test_v2_documentation_roundtrip_and_column_edits(self):
+    def test_documentation_roundtrip_and_column_edits(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "documented.tsv"
             tex = r"q_{\mathrm{f}}"
@@ -291,7 +264,7 @@ class ExtendedTsvTests(unittest.TestCase):
                 dict(kind="column", name="2", value="qf", unit="g/s",
                      description="Outra vazão", unit_tex="g/s"),
             ]
-            path.write_text(serialize_tsv_metadata(rows, 2) +
+            path.write_text(serialize_tsv_metadata(rows) +
                             "# timeseries\ntime [s]\tqf [kg/s]\tqf [g/s]\n0\t1\t1000\n",
                             encoding="utf-8")
             state = test_hdf5_colors.ColorsHdf5Tests().state_for(path)
@@ -309,7 +282,8 @@ class ExtendedTsvTests(unittest.TestCase):
             state["data_frame"] = state["data_frame"][[names[2], info.internal_name, names[0]]]
             state["on_save_button_clicked"](None)
             variant, saved, frame, registry = read_result_tsv(path.with_name("documented_new.tsv"))
-            self.assertEqual(registry.tsv_version, 2)
+            self.assertTrue(path.with_name("documented_new.tsv").read_bytes().startswith(
+                b"# cystemas-tsv\n"))
             self.assertEqual(variant, "combined")
             self.assertEqual(registry.get(frame.columns[0]).description, "Outra vazão")
             self.assertEqual(registry.get(frame.columns[1]).tex, tex)
@@ -317,8 +291,8 @@ class ExtendedTsvTests(unittest.TestCase):
             self.assertEqual(next(row for row in saved if row["kind"] == "symbol")["value"], None)
             self.assertEqual(next(row for row in saved if row["kind"] == "parameter")["tex_hidden"], 1)
 
-    def test_v2_malformed_documentation(self):
-        header = serialize_tsv_metadata([], 2)
+    def test_malformed_documentation(self):
+        header = serialize_tsv_metadata([])
         valid = ["column", "1", "qf", "kg/s", "", "", "", "", "", "",
                  "Vazão", "q", "0", "kg/s"]
         table = "# timeseries\ntime [s]\tqf [kg/s]\n0\t1\n"
@@ -331,15 +305,31 @@ class ExtendedTsvTests(unittest.TestCase):
                     scan_tsv_sections(io.BytesIO((header + "\t".join(row) + "\n" + table).encode()))
         with self.assertRaises(TsvFormatError):
             scan_tsv_sections(io.BytesIO((header + "\t".join(valid) + "\n").encode()))
+        for signature in ("# cystemas-tsv:1", "# cystemas-tsv:2",
+                          "# cystemas-tsv:3", "# cystemas-tsv:",
+                          "# cystemas-tsv-extra", "# cystemas-tsv ",
+                          "# cystemas-tsv\t"):
+            with self.subTest(signature=signature):
+                raw = header.replace("# cystemas-tsv", signature).encode()
+                with self.assertRaises(TsvFormatError) as error:
+                    scan_tsv_sections(io.BytesIO(raw))
+                self.assertEqual(error.exception.code, "signature")
+                self.assertEqual(error.exception.line, 1)
+        short_header = "\n".join(header.splitlines()[:2] + ["\t".join(BASE_FIELDS)]) + "\n"
         with self.assertRaises(TsvFormatError) as error:
-            scan_tsv_sections(io.BytesIO(header.replace("tsv:2", "tsv:3").encode()))
-        self.assertEqual(error.exception.code, "unsupported_version")
+            scan_tsv_sections(io.BytesIO(short_header.encode()))
+        self.assertEqual(error.exception.code, "metadata_header")
+        self.assertEqual(error.exception.line, 3)
 
-    def test_v1_new_kind_names_remain_unknown(self):
-        rows = [dict(kind="column", name="not_an_index", value="opaque"),
-                dict(kind="symbol", name="a", value="opaque")]
+    def test_unknown_kinds_remain_opaque(self):
+        rows = [dict(kind="future_column", name="not_an_index", value="opaque"),
+                dict(kind="future_symbol", name="a", value="opaque")]
         _, parsed, _ = scan_tsv_sections(io.BytesIO(serialize_tsv_metadata(rows).encode()))
         self.assertEqual([row["value"] for row in parsed], ["opaque", "opaque"])
+        for row in (dict(kind="column", name="not_an_index", value="opaque"),
+                    dict(kind="symbol", name="a", value="opaque")):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                serialize_tsv_metadata([row])
 
     def test_run_key_order_on_save(self):
         rows = [dict(kind="simulation", name=key, value="text")

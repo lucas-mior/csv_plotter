@@ -928,16 +928,13 @@ def metadata_pane_text():
     for kind, title in (("tf_parameter", "TF identification"), ("constant", "Constants")):
         sections.append((kind, title, ["Name", "Value", "Unit", "Plot name"],
                          ("name", "value", "unit", "display_name")))
-    if file_type == "hdf5" or column_registry.tsv_version == 2:
-        sections.append(("symbol", "Documentation-only symbols", ["Name", "Unit"],
-                         ("name", "unit")))
+    sections.append(("symbol", "Documentation-only symbols", ["Name", "Unit"],
+                     ("name", "unit")))
     for kind, title, headers, fields in sections:
         append_metadata_text_section(lines, title, headers,
                                      metadata_rows_for_kind(kind, fields))
 
-    known = {"simulation", "fit"} | {section[0] for section in sections}
-    if file_type == "hdf5" or column_registry.tsv_version == 2:
-        known.add("column")
+    known = {"simulation", "fit", "column"} | {section[0] for section in sections}
     for kind in sorted({row["kind"] for row in metadata_rows} - known):
         append_metadata_text_section(
             lines, f"Other metadata ({kind})",

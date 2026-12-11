@@ -1,0 +1,271 @@
+{
+  "files": {
+    "ordinary_timeseries.tsv": {
+      "classification": "ordinary",
+      "ordinary_kind": "timeseries"
+    },
+    "ordinary_decisions.tsv": {
+      "classification": "ordinary",
+      "ordinary_kind": "decisions"
+    },
+    "simulation_metadata.tsv": {
+      "classification": "metadata_only"
+    },
+    "simulation_complete.tsv": {
+      "classification": "combined"
+    },
+    "fit_metadata.tsv": {
+      "classification": "metadata_only"
+    },
+    "fit_complete.tsv": {
+      "classification": "combined"
+    },
+    "fit_timeseries.tsv": {
+      "classification": "ordinary",
+      "ordinary_kind": "timeseries"
+    },
+    "empty_metadata.tsv": {
+      "classification": "metadata_only"
+    },
+    "header_only_timeseries.tsv": {
+      "classification": "combined",
+      "note": "structurally valid; no samples"
+    },
+    "edge_metadata.tsv": {
+      "classification": "metadata_only"
+    },
+    "bom_crlf.tsv": {
+      "classification": "combined"
+    },
+    "ordinary_signature_later.tsv": {
+      "classification": "ordinary",
+      "note": "routing only; not a valid numeric time series"
+    },
+    "ordinary_leading_space.tsv": {
+      "classification": "ordinary",
+      "note": "routing only"
+    },
+    "bad_numbered_signature_2.tsv": {
+      "classification": "error",
+      "error": "signature",
+      "line": 1
+    },
+    "bad_signature_space.tsv": {
+      "classification": "error",
+      "error": "signature",
+      "line": 1
+    },
+    "bad_metadata_marker.tsv": {
+      "classification": "error",
+      "error": "metadata_marker",
+      "line": 2
+    },
+    "bad_header.tsv": {
+      "classification": "error",
+      "error": "metadata_header",
+      "line": 3
+    },
+    "bad_short_row.tsv": {
+      "classification": "error",
+      "error": "cell_count",
+      "line": 4
+    },
+    "bad_long_row.tsv": {
+      "classification": "error",
+      "error": "cell_count",
+      "line": 4
+    },
+    "bad_duplicate.tsv": {
+      "classification": "error",
+      "error": "duplicate_key",
+      "line": 5
+    },
+    "bad_escape.tsv": {
+      "classification": "error",
+      "error": "escape",
+      "line": 4
+    },
+    "bad_number.tsv": {
+      "classification": "error",
+      "error": "numeric_overflow",
+      "line": 4
+    },
+    "bad_numeric_space.tsv": {
+      "classification": "error",
+      "error": "numeric_syntax",
+      "line": 4
+    },
+    "bad_missing_value.tsv": {
+      "classification": "error",
+      "error": "missing_numeric_value",
+      "line": 4
+    },
+    "bad_optimized_flag.tsv": {
+      "classification": "error",
+      "error": "optimized_flag",
+      "line": 4
+    },
+    "bad_field.tsv": {
+      "classification": "error",
+      "error": "inapplicable_field",
+      "line": 4
+    },
+    "bad_input_unit.tsv": {
+      "classification": "error",
+      "error": "input_interval_unit",
+      "line": 4
+    },
+    "bad_blank.tsv": {
+      "classification": "error",
+      "error": "blank_metadata_line",
+      "line": 4
+    },
+    "bad_no_timeseries_header.tsv": {
+      "classification": "error",
+      "error": "missing_timeseries_header",
+      "line": 5
+    },
+    "bad_extra_section.tsv": {
+      "classification": "error",
+      "error": "extra_section",
+      "line": 7
+    },
+    "bad_utf8.tsv": {
+      "classification": "error",
+      "error": "invalid_utf8",
+      "line": 4
+    },
+    "bad_bare_cr.tsv": {
+      "classification": "error",
+      "error": "bare_cr",
+      "line": 4
+    },
+    "bad_nul.tsv": {
+      "classification": "error",
+      "error": "nul",
+      "line": 4
+    },
+    "documented_combined.tsv": {
+      "classification": "combined"
+    },
+    "documented_metadata.tsv": {
+      "classification": "metadata_only"
+    },
+    "documented_fit.tsv": {
+      "classification": "combined"
+    },
+    "bad_column_numeric.tsv": {
+      "classification": "error",
+      "error": "inapplicable_field",
+      "line": 4
+    },
+    "bad_column_only.tsv": {
+      "classification": "error",
+      "error": "column_reference",
+      "line": 4
+    },
+    "bad_empty_unit.tsv": {
+      "classification": "error",
+      "error": "documentation",
+      "line": 4
+    },
+    "bad_documentation_escape.tsv": {
+      "classification": "error",
+      "error": "escape",
+      "line": 4
+    },
+    "bad_tex_hidden.tsv": {
+      "classification": "error",
+      "error": "tex_hidden",
+      "line": 4
+    },
+    "bad_short_header.tsv": {
+      "classification": "error",
+      "error": "metadata_header",
+      "line": 3
+    },
+    "bad_index.tsv": {
+      "classification": "error",
+      "error": "column_index",
+      "line": 4
+    },
+    "bad_name.tsv": {
+      "classification": "error",
+      "error": "column_reference",
+      "line": 4
+    },
+    "bad_symbol_numeric.tsv": {
+      "classification": "error",
+      "error": "symbol_value",
+      "line": 4
+    },
+    "bad_unit.tsv": {
+      "classification": "error",
+      "error": "column_reference",
+      "line": 4
+    },
+    "bad_numbered_signature_1.tsv": {
+      "classification": "error",
+      "error": "signature",
+      "line": 1
+    }
+  },
+  "equivalence_pairs": [
+    {
+      "tsv": "simulation_complete.tsv",
+      "hdf5": "simulation.h5",
+      "timeseries_only": "ordinary_timeseries.tsv"
+    },
+    {
+      "tsv": "fit_complete.tsv",
+      "hdf5": "fit.h5",
+      "timeseries_only": "fit_timeseries.tsv"
+    },
+    {
+      "tsv": "fit_complete.tsv",
+      "hdf5": "fit_alias.h5",
+      "timeseries_only": "fit_timeseries.tsv"
+    },
+    {
+      "tsv": "bom_crlf.tsv",
+      "hdf5": "simulation.h5",
+      "timeseries_only": "ordinary_timeseries.tsv"
+    }
+  ],
+  "documentation_pairs": [
+    [
+      "documented_combined.tsv",
+      "documented_combined.h5"
+    ],
+    [
+      "documented_metadata.tsv",
+      "documented_metadata.h5"
+    ],
+    [
+      "documented_metadata.tsv",
+      "alias.h5"
+    ],
+    [
+      "documented_fit.tsv",
+      "documented_fit.h5"
+    ]
+  ],
+  "hdf5_invalid": [
+    "bad_alias.h5",
+    "bad_embedded_nul.h5",
+    "bad_flag_missing.h5",
+    "bad_flag_out_of_range.h5",
+    "bad_flag_without_tex.h5",
+    "bad_invalid_utf8.h5",
+    "bad_no_unit.h5",
+    "bad_orphan.h5",
+    "bad_orphan_column.h5",
+    "bad_symbol_dup.h5",
+    "bad_symbol_values.h5",
+    "bad_wrong_flag_float.h5",
+    "bad_wrong_flag_unsigned.h5",
+    "bad_wrong_length.h5",
+    "bad_wrong_rank.h5",
+    "bad_wrong_string_type.h5"
+  ]
+}

@@ -1,0 +1,11 @@
+# cystemas-tsv
+# metadata
+kind	name	value	unit	default_value	initial_value	original_initial_value	lower_bound	upper_bound	optimized	description	tex	tex_hidden	unit_tex
+parameter	R	1.5	m	1.5						Raio	R	0	m
+constant	zero	-0.0	1										1
+symbol	Vwd		m³							Volume de água	V_{\\mathrm{wd}}	0	m^{3}
+symbol	Cp		J/(kg*K)							Calor específico	C_p	1	J/(kg\\,K)
+symbol	eff		%										\\%
+symbol	I		µA										\\mu A
+symbol	unknown		custom										
+symbol	empty												

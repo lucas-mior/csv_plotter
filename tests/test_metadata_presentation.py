@@ -19,7 +19,7 @@ from test_result_metadata import write_group
 from test_tf_identification_metadata import load_metadata_functions
 
 
-FIXTURES = Path(__file__).parent / "fixtures" / "tsv_v1"
+FIXTURES = Path(__file__).parent / "fixtures" / "tsv"
 PAIRS = json.loads((FIXTURES / "manifest.json").read_text())["equivalence_pairs"]
 
 
